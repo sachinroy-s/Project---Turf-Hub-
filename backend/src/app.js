@@ -4,6 +4,7 @@ import swaggerUi from 'swagger-ui-express';
 import { createLogger } from './config/logger.js';
 import { createMailer } from './config/mailer.js';
 import { createMediaAdapter } from './config/media.js';
+import { createRazorpayAdapter } from './config/razorpay.js';
 import { buildOpenApiSpec } from './config/swagger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { createRequestLogger } from './middleware/requestLogger.js';
@@ -21,17 +22,22 @@ import { createCategoryRouter } from './modules/categories/category.routes.js';
 import { createTurfRouter } from './modules/turfs/turf.routes.js';
 import { createAvailabilityRouter } from './modules/availability/availability.routes.js';
 import { createBookingRouter } from './modules/bookings/booking.routes.js';
+import {
+  createPaymentRouter,
+  createPaymentWebhookHandler,
+} from './modules/payments/payment.routes.js';
 
 /**
  * Pure Express app factory (testable via Supertest without listening).
  */
 export function createApp(
   config,
-  { logger = createLogger(config.logLevel), mailer, media, mountExtraRoutes } = {},
+  { logger = createLogger(config.logLevel), mailer, media, razorpay, mountExtraRoutes } = {},
 ) {
   const app = express();
   const activeMailer = mailer || createMailer({ logger, isProduction: config.isProduction });
   const activeMedia = media || createMediaAdapter({ logger });
+  const activeRazorpay = razorpay || createRazorpayAdapter(config.razorpay);
   const authenticate = createAuthenticateMiddleware(config.jwt);
 
   app.disable('x-powered-by');
@@ -50,7 +56,14 @@ export function createApp(
     }),
   );
 
-  // Body & cookie parsing (raw-body webhook route will mount before express.json in Phase 7)
+  // CRITICAL (Point 3): Raw-body Razorpay webhook MUST be mounted BEFORE express.json()
+  app.post(
+    '/api/v1/payments/webhook',
+    express.raw({ type: 'application/json', limit: config.bodyLimit }),
+    createPaymentWebhookHandler({ razorpay: activeRazorpay }),
+  );
+
+  // Body & cookie parsing
   app.use(express.json({ limit: config.bodyLimit }));
   app.use(express.urlencoded({ extended: true, limit: config.bodyLimit }));
   app.use(cookieParser());
@@ -71,9 +84,15 @@ export function createApp(
   app.use('/api/v1/turfs', createTurfRouter({ authenticate, media: activeMedia }));
   app.use('/api/v1/availability', createAvailabilityRouter({ authenticate }));
   app.use('/api/v1/bookings', createBookingRouter({ authenticate }));
+  app.use('/api/v1/payments', createPaymentRouter({ authenticate, razorpay: activeRazorpay }));
 
   if (typeof mountExtraRoutes === 'function') {
-    mountExtraRoutes(app, { authenticate, media: activeMedia, mailer: activeMailer });
+    mountExtraRoutes(app, {
+      authenticate,
+      media: activeMedia,
+      mailer: activeMailer,
+      razorpay: activeRazorpay,
+    });
   }
 
   // 404 & centralized error handler

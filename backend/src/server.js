@@ -6,13 +6,18 @@ import { initAllModelIndexes } from './modules/index.js';
 import { createApp } from './app.js';
 import { runExpirePendingBookingsJob } from './jobs/expirePendingBookings.job.js';
 import { runCompletePastBookingsJob } from './jobs/completePastBookings.job.js';
+import { runPaymentReconciliationJob } from './jobs/paymentReconciliation.job.js';
+import { createRazorpayAdapter } from './config/razorpay.js';
 
 export function startBackgroundJobs({
   logger,
+  razorpay,
   expireIntervalMs = 60_000,
   completeIntervalMs = 5 * 60_000,
+  reconcileIntervalMs = 5 * 60_000,
   expireJob = runExpirePendingBookingsJob,
   completeJob = runCompletePastBookingsJob,
+  reconcileJob = () => runPaymentReconciliationJob({ razorpay }),
 } = {}) {
   const runSafely = (name, fn) => async () => {
     try {
@@ -30,11 +35,16 @@ export function startBackgroundJobs({
     runSafely('completePastBookings', completeJob),
     completeIntervalMs,
   );
+  const reconcileTimer = setInterval(
+    runSafely('paymentReconciliation', reconcileJob),
+    reconcileIntervalMs,
+  );
   expireTimer.unref?.();
   completeTimer.unref?.();
+  reconcileTimer.unref?.();
 
   logger.info(
-    { expireIntervalMs, completeIntervalMs },
+    { expireIntervalMs, completeIntervalMs, reconcileIntervalMs },
     'Background jobs scheduled',
   );
 
@@ -42,6 +52,7 @@ export function startBackgroundJobs({
     stop() {
       clearInterval(expireTimer);
       clearInterval(completeTimer);
+      clearInterval(reconcileTimer);
       logger.info('Background jobs stopped');
     },
   };
@@ -98,7 +109,8 @@ async function bootstrap() {
     );
   });
 
-  const jobs = startBackgroundJobs({ logger });
+  const razorpay = createRazorpayAdapter(config.razorpay);
+  const jobs = startBackgroundJobs({ logger, razorpay });
 
   const shutdown = createGracefulShutdown({
     server,

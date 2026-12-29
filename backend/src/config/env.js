@@ -51,6 +51,9 @@ const envSchema = z
     COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
     BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
     FRONTEND_URL: z.string().default('http://localhost:5173'),
+    RAZORPAY_KEY_ID: z.string().optional().default(''),
+    RAZORPAY_KEY_SECRET: z.string().optional().default(''),
+    RAZORPAY_WEBHOOK_SECRET: z.string().optional().default(''),
   })
   .superRefine((data, ctx) => {
     const origins = data.CORS_ORIGINS.split(',')
@@ -140,5 +143,10 @@ export function loadEnv(rawEnv = process.env) {
         ? Math.min(parsed.data.BCRYPT_ROUNDS, 4)
         : parsed.data.BCRYPT_ROUNDS,
     frontendUrl: parsed.data.FRONTEND_URL.replace(/\/+$/, ''),
+    razorpay: Object.freeze({
+      keyId: parsed.data.RAZORPAY_KEY_ID,
+      keySecret: parsed.data.RAZORPAY_KEY_SECRET,
+      webhookSecret: parsed.data.RAZORPAY_WEBHOOK_SECRET,
+    }),
   });
 }
