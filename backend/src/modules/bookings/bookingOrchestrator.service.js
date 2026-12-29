@@ -264,44 +264,62 @@ export function createBookingOrchestrator() {
     },
 
     async ownerUpdateStatus({ bookingId, ownerUserId, status, reason = '' }, now = new Date()) {
-      const booking = await Booking.findById(bookingId);
-      if (!booking) throw ApiError.notFound('Booking not found', 'BOOKING_NOT_FOUND');
-      if (!booking.ownerUserId.equals(ownerUserId)) {
-        throw ApiError.forbidden('You do not own this booking turf', 'FORBIDDEN_OWNER');
-      }
-      if (!booking.canTransitionTo(status)) {
-        throw ApiError.conflict(
-          `Cannot transition booking from '${booking.status}' to '${status}'`,
-          'INVALID_STATUS_TRANSITION',
-        );
-      }
+      const session = await mongoose.startSession();
+      try {
+        let updatedBooking;
+        await session.withTransaction(async () => {
+          const booking = await Booking.findById(bookingId).session(session);
+          if (!booking) throw ApiError.notFound('Booking not found', 'BOOKING_NOT_FOUND');
+          if (!booking.ownerUserId.equals(ownerUserId)) {
+            throw ApiError.forbidden('You do not own this booking turf', 'FORBIDDEN_OWNER');
+          }
+          if (!booking.canTransitionTo(status)) {
+            throw ApiError.conflict(
+              `Cannot transition booking from '${booking.status}' to '${status}'`,
+              'INVALID_STATUS_TRANSITION',
+            );
+          }
 
-      const checkInOpenAt = new Date(booking.startAt.getTime() - 30 * 60 * 1000);
-      if (status === 'checked_in' && (now < checkInOpenAt || now > booking.endAt)) {
-        throw ApiError.conflict(
-          'Check-in is only allowed from 30 minutes before start time until end time',
-          'CHECK_IN_WINDOW_INVALID',
-        );
-      }
-      if (status === 'no_show' && now < booking.startAt) {
-        throw ApiError.conflict(
-          'Cannot mark no-show before the booking start time',
-          'TOO_EARLY_FOR_NO_SHOW',
-        );
-      }
-      if (status === 'completed') {
-        const minCompleteAt = booking.status === 'checked_in' ? booking.startAt : booking.endAt;
-        if (now < minCompleteAt) {
+          const checkInOpenAt = new Date(booking.startAt.getTime() - 30 * 60 * 1000);
+          if (status === 'checked_in' && (now < checkInOpenAt || now > booking.endAt)) {
+            throw ApiError.conflict(
+              'Check-in is only allowed from 30 minutes before start time until end time',
+              'CHECK_IN_WINDOW_INVALID',
+            );
+          }
+          if (status === 'no_show' && now < booking.startAt) {
+            throw ApiError.conflict(
+              'Cannot mark no-show before the booking start time',
+              'TOO_EARLY_FOR_NO_SHOW',
+            );
+          }
+          if (status === 'completed') {
+            const minCompleteAt = booking.status === 'checked_in' ? booking.startAt : booking.endAt;
+            if (now < minCompleteAt) {
+              throw ApiError.conflict(
+                'Cannot mark booking as completed before its scheduled end time',
+                'TOO_EARLY_TO_COMPLETE',
+              );
+            }
+          }
+
+          booking.applyStatusTransition(status, { by: ownerUserId, reason });
+          await booking.save({ session });
+          updatedBooking = booking;
+        });
+
+        return { booking: updatedBooking };
+      } catch (err) {
+        if (err?.code === 112) {
           throw ApiError.conflict(
-            'Cannot mark booking as completed before its scheduled end time',
-            'TOO_EARLY_TO_COMPLETE',
+            'Booking status changed concurrently. Please refresh and try again.',
+            'INVALID_STATUS_TRANSITION',
           );
         }
+        throw err;
+      } finally {
+        await session.endSession();
       }
-
-      booking.applyStatusTransition(status, { by: ownerUserId, reason });
-      await booking.save();
-      return { booking };
     },
   };
 }

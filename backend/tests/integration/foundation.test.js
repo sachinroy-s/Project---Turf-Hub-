@@ -41,6 +41,14 @@ describe('Arena Reserve Phase 3 — Backend Foundation & Express Infrastructure'
       }),
     ).toThrow(/distinct/i);
     expect(() =>
+      loadEnv({
+        NODE_ENV: 'development',
+        MONGODB_URI: 'mongodb://127.0.0.1:27017/dev',
+        JWT_ACCESS_SECRET: 'replace-with-strong-access-secret-min-32-chars',
+        JWT_REFRESH_SECRET: 'replace-with-strong-refresh-secret-min-32-chars',
+      }),
+    ).toThrow(/placeholder/i);
+    expect(() =>
       loadEnv({ NODE_ENV: 'development', MONGODB_URI: 'http://not-mongo' }),
     ).toThrow(/mongodb:\/\//i);
     expect(() =>

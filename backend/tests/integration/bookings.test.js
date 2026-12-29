@@ -635,4 +635,64 @@ describe('Arena Reserve Phase 6 — Availability & Transactional Booking Engine'
     expect(validCheckIn.status).toBe(200);
     expect(validCheckIn.body.data.booking.status).toBe('checked_in');
   });
+
+  it('prevents concurrent cancel and check-in from leaving checked_in with no SlotAllocation', async () => {
+    const app = createApp(makeConfig());
+    const { agent: owner, user: ownerUser } = await loginAs(app, {
+      name: 'Owner RaceStatus',
+      email: 'orstatus@book.in',
+      role: 'owner',
+    });
+    const { turf } = await seedTurf(ownerUser);
+    const { agent: player } = await loginAs(app, {
+      name: 'Player RaceStatus',
+      email: 'prstatus@book.in',
+      role: 'customer',
+    });
+
+    const created = await player.post('/api/v1/bookings').send({
+      turfId: turf._id.toString(),
+      date: FUTURE_DATE,
+      startTime: '18:00',
+      endTime: '19:00',
+    });
+    const bookingId = created.body.data.booking._id;
+
+    // Move into active check-in window (started 10m ago, ends in 50m)
+    await Booking.updateOne(
+      { _id: bookingId },
+      {
+        $set: {
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          holdExpiresAt: null,
+          startAt: new Date(Date.now() - 10 * 60 * 1000),
+          endAt: new Date(Date.now() + 50 * 60 * 1000),
+        },
+      },
+    );
+
+    const [cancelRes, checkInRes] = await Promise.all([
+      owner.patch(`/api/v1/bookings/${bookingId}/cancel`).send({
+        reason: 'Emergency pitch damage',
+      }),
+      owner.patch(`/api/v1/bookings/${bookingId}/status`).send({
+        status: 'checked_in',
+      }),
+    ]);
+
+    const okCount = [cancelRes, checkInRes].filter((r) => r.status === 200).length;
+    const conflictCount = [cancelRes, checkInRes].filter((r) => r.status === 409).length;
+    expect(okCount).toBe(1);
+    expect(conflictCount).toBe(1);
+
+    const finalBooking = await Booking.findById(bookingId);
+    const allocCount = await SlotAllocation.countDocuments({ holderId: bookingId });
+    if (finalBooking.status === 'checked_in') {
+      expect(allocCount).toBeGreaterThan(0);
+    } else {
+      expect(finalBooking.status).toBe('cancelled');
+      expect(allocCount).toBe(0);
+    }
+  });
 });

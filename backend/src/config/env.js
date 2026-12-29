@@ -1,5 +1,12 @@
 import { z } from 'zod';
 
+const PLACEHOLDER_SECRET_PREFIXES = ['replace-with-', 'dev-only-', 'changeme', 'your-secret'];
+
+function isPlaceholderSecret(secret) {
+  const lower = String(secret || '').toLowerCase();
+  return PLACEHOLDER_SECRET_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -58,26 +65,27 @@ const envSchema = z
       });
     }
 
+    if (isPlaceholderSecret(data.JWT_ACCESS_SECRET)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['JWT_ACCESS_SECRET'],
+        message: 'JWT_ACCESS_SECRET must not use a placeholder value',
+      });
+    }
+    if (isPlaceholderSecret(data.JWT_REFRESH_SECRET)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['JWT_REFRESH_SECRET'],
+        message: 'JWT_REFRESH_SECRET must not use a placeholder value',
+      });
+    }
+
     if (data.NODE_ENV === 'production') {
       if (origins.length === 0 || origins.includes('*')) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['CORS_ORIGINS'],
           message: 'Production CORS_ORIGINS must list explicit trusted origins and never "*"',
-        });
-      }
-      if (data.JWT_ACCESS_SECRET.startsWith('dev-only-')) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['JWT_ACCESS_SECRET'],
-          message: 'Production JWT_ACCESS_SECRET must not use a dev-only placeholder',
-        });
-      }
-      if (data.JWT_REFRESH_SECRET.startsWith('dev-only-')) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['JWT_REFRESH_SECRET'],
-          message: 'Production JWT_REFRESH_SECRET must not use a dev-only placeholder',
         });
       }
     }
