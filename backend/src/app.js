@@ -19,6 +19,8 @@ import { createUserRouter } from './modules/users/user.routes.js';
 import { createOwnerRouter } from './modules/owners/owner.routes.js';
 import { createCategoryRouter } from './modules/categories/category.routes.js';
 import { createTurfRouter } from './modules/turfs/turf.routes.js';
+import { createAvailabilityRouter } from './modules/availability/availability.routes.js';
+import { createBookingRouter } from './modules/bookings/booking.routes.js';
 
 /**
  * Pure Express app factory (testable via Supertest without listening).
@@ -67,6 +69,8 @@ export function createApp(
   app.use('/api/v1/owners', createOwnerRouter({ authenticate }));
   app.use('/api/v1/categories', createCategoryRouter({ authenticate }));
   app.use('/api/v1/turfs', createTurfRouter({ authenticate, media: activeMedia }));
+  app.use('/api/v1/availability', createAvailabilityRouter({ authenticate }));
+  app.use('/api/v1/bookings', createBookingRouter({ authenticate }));
 
   if (typeof mountExtraRoutes === 'function') {
     mountExtraRoutes(app, { authenticate, media: activeMedia, mailer: activeMailer });
