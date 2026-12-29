@@ -22,11 +22,28 @@ const envSchema = z
       .min(1000)
       .default(15 * 60 * 1000),
     RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(100),
+    AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(20),
     ENABLE_SWAGGER: z
       .enum(['true', 'false'])
       .default('true')
       .transform((v) => v === 'true'),
     SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1000).default(10000),
+    JWT_ACCESS_SECRET: z
+      .string()
+      .default('dev-only-access-secret-change-in-production-min32'),
+    JWT_REFRESH_SECRET: z
+      .string()
+      .default('dev-only-refresh-secret-change-in-production-min32'),
+    JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
+    JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
+    JWT_REFRESH_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
+    COOKIE_SECURE: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === 'true')),
+    COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+    BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
+    FRONTEND_URL: z.string().default('http://localhost:5173'),
   })
   .superRefine((data, ctx) => {
     const origins = data.CORS_ORIGINS.split(',')
@@ -39,6 +56,35 @@ const envSchema = z
           code: z.ZodIssueCode.custom,
           path: ['CORS_ORIGINS'],
           message: 'Production CORS_ORIGINS must list explicit trusted origins and never "*"',
+        });
+      }
+      if (
+        !data.JWT_ACCESS_SECRET ||
+        data.JWT_ACCESS_SECRET.length < 32 ||
+        data.JWT_ACCESS_SECRET.startsWith('dev-only-')
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['JWT_ACCESS_SECRET'],
+          message: 'Production JWT_ACCESS_SECRET must be a strong secret of at least 32 characters',
+        });
+      }
+      if (
+        !data.JWT_REFRESH_SECRET ||
+        data.JWT_REFRESH_SECRET.length < 32 ||
+        data.JWT_REFRESH_SECRET.startsWith('dev-only-')
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['JWT_REFRESH_SECRET'],
+          message: 'Production JWT_REFRESH_SECRET must be a strong secret of at least 32 characters',
+        });
+      }
+      if (data.JWT_ACCESS_SECRET === data.JWT_REFRESH_SECRET) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['JWT_REFRESH_SECRET'],
+          message: 'JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct',
         });
       }
     }
@@ -61,9 +107,11 @@ export function loadEnv(rawEnv = process.env) {
     .map((origin) => origin.trim())
     .filter(Boolean);
 
+  const isProduction = parsed.data.NODE_ENV === 'production';
+
   return Object.freeze({
     nodeEnv: parsed.data.NODE_ENV,
-    isProduction: parsed.data.NODE_ENV === 'production',
+    isProduction,
     isTest: parsed.data.NODE_ENV === 'test',
     port: parsed.data.PORT,
     logLevel: parsed.data.NODE_ENV === 'test' ? 'silent' : parsed.data.LOG_LEVEL,
@@ -72,7 +120,21 @@ export function loadEnv(rawEnv = process.env) {
     bodyLimit: parsed.data.BODY_LIMIT,
     rateLimitWindowMs: parsed.data.RATE_LIMIT_WINDOW_MS,
     rateLimitMax: parsed.data.RATE_LIMIT_MAX,
+    authRateLimitMax: parsed.data.AUTH_RATE_LIMIT_MAX,
     enableSwagger: parsed.data.ENABLE_SWAGGER,
     shutdownTimeoutMs: parsed.data.SHUTDOWN_TIMEOUT_MS,
+    jwt: Object.freeze({
+      accessSecret: parsed.data.JWT_ACCESS_SECRET,
+      refreshSecret: parsed.data.JWT_REFRESH_SECRET,
+      accessExpiresIn: parsed.data.JWT_ACCESS_EXPIRES_IN,
+      refreshExpiresIn: parsed.data.JWT_REFRESH_EXPIRES_IN,
+      refreshTtlDays: parsed.data.JWT_REFRESH_TTL_DAYS,
+    }),
+    cookie: Object.freeze({
+      secure: parsed.data.COOKIE_SECURE ?? isProduction,
+      sameSite: parsed.data.COOKIE_SAME_SITE,
+    }),
+    bcryptRounds: parsed.data.NODE_ENV === 'test' ? Math.min(parsed.data.BCRYPT_ROUNDS, 4) : parsed.data.BCRYPT_ROUNDS,
+    frontendUrl: parsed.data.FRONTEND_URL.replace(/\/+$/, ''),
   });
 }

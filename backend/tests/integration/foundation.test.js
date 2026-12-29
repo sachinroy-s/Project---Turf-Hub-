@@ -43,6 +43,8 @@ describe('Arena Reserve Phase 3 — Backend Foundation & Express Infrastructure'
       MONGODB_URI: 'mongodb://127.0.0.1:27017/prod',
       CORS_ORIGINS: 'https://arenareserve.in',
       ENABLE_SWAGGER: 'false',
+      JWT_ACCESS_SECRET: 'test-prod-access-secret-minimum-32-characters-long',
+      JWT_REFRESH_SECRET: 'test-prod-refresh-secret-minimum-32-characters-long',
     });
     expect(validProd.isProduction).toBe(true);
     expect(validProd.enableSwagger).toBe(false);
@@ -127,6 +129,8 @@ describe('Arena Reserve Phase 3 — Backend Foundation & Express Infrastructure'
       MONGODB_URI: 'mongodb://127.0.0.1:27017/prod',
       CORS_ORIGINS: 'https://arenareserve.in',
       ENABLE_SWAGGER: 'false',
+      JWT_ACCESS_SECRET: 'test-prod-access-secret-minimum-32-characters-long',
+      JWT_REFRESH_SECRET: 'test-prod-refresh-secret-minimum-32-characters-long',
     });
 
     const app = createApp(prodConfig, {
