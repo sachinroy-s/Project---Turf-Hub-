@@ -554,4 +554,85 @@ describe('Arena Reserve Phase 6 — Availability & Transactional Booking Engine'
     expect(tooLong.status).toBe(400);
     expect(tooLong.body.code).toBe('MAX_DURATION_EXCEEDED');
   });
+
+  it('enforces time-window guards on check-in, no-show, complete, and cancel', async () => {
+    const app = createApp(makeConfig());
+    const { agent: owner, user: ownerUser } = await loginAs(app, {
+      name: 'Owner Time',
+      email: 'otime@book.in',
+      role: 'owner',
+    });
+    const { turf } = await seedTurf(ownerUser);
+    const { agent: player } = await loginAs(app, {
+      name: 'Player Time',
+      email: 'ptime@book.in',
+      role: 'customer',
+    });
+
+    const created = await player.post('/api/v1/bookings').send({
+      turfId: turf._id.toString(),
+      date: FUTURE_DATE,
+      startTime: '18:00',
+      endTime: '19:00',
+    });
+    const bookingId = created.body.data.booking._id;
+
+    // Move booking to 2 days in the future, confirmed & paid
+    const futureStart = new Date(Date.now() + 48 * 60 * 60 * 1000);
+    const futureEnd = new Date(futureStart.getTime() + 60 * 60 * 1000);
+    await Booking.updateOne(
+      { _id: bookingId },
+      {
+        $set: {
+          status: 'confirmed',
+          paymentStatus: 'paid',
+          holdExpiresAt: null,
+          startAt: futureStart,
+          endAt: futureEnd,
+        },
+      },
+    );
+
+    const earlyCheckIn = await owner
+      .patch(`/api/v1/bookings/${bookingId}/status`)
+      .send({ status: 'checked_in' });
+    expect(earlyCheckIn.status).toBe(409);
+    expect(earlyCheckIn.body.code).toBe('CHECK_IN_WINDOW_INVALID');
+
+    const earlyNoShow = await owner
+      .patch(`/api/v1/bookings/${bookingId}/status`)
+      .send({ status: 'no_show' });
+    expect(earlyNoShow.status).toBe(409);
+    expect(earlyNoShow.body.code).toBe('TOO_EARLY_FOR_NO_SHOW');
+
+    const earlyComplete = await owner
+      .patch(`/api/v1/bookings/${bookingId}/status`)
+      .send({ status: 'completed' });
+    expect(earlyComplete.status).toBe(409);
+    expect(earlyComplete.body.code).toBe('TOO_EARLY_TO_COMPLETE');
+
+    // Move booking to already started -> customer cannot cancel
+    await Booking.updateOne(
+      { _id: bookingId },
+      {
+        $set: {
+          startAt: new Date(Date.now() - 10 * 60 * 1000),
+          endAt: new Date(Date.now() + 50 * 60 * 1000),
+        },
+      },
+    );
+
+    const lateCancel = await player
+      .patch(`/api/v1/bookings/${bookingId}/cancel`)
+      .send({ reason: 'Changed my mind after kickoff' });
+    expect(lateCancel.status).toBe(409);
+    expect(lateCancel.body.code).toBe('BOOKING_ALREADY_STARTED');
+
+    // Inside slot window -> owner CAN check in
+    const validCheckIn = await owner
+      .patch(`/api/v1/bookings/${bookingId}/status`)
+      .send({ status: 'checked_in' });
+    expect(validCheckIn.status).toBe(200);
+    expect(validCheckIn.body.data.booking.status).toBe('checked_in');
+  });
 });
