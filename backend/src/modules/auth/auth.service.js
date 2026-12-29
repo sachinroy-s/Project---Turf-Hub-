@@ -142,9 +142,14 @@ export function createAuthService({ config, mailer }) {
 
       const decoded = verifyRefreshToken(rawRefreshToken, config.jwt);
       const tokenHash = hashToken(rawRefreshToken);
+      const now = new Date();
 
-      // M-1: Explicitly check revokedAt === null && expiresAt > now
-      const activeSession = await Session.findActiveByTokenHash(tokenHash).select('+tokenHash');
+      // Atomic conditional claim + M-1 explicit runtime expiry & revoked check
+      const activeSession = await Session.findOneAndUpdate(
+        { tokenHash, revokedAt: null, expiresAt: { $gt: now } },
+        { $set: { revokedAt: now } },
+        { new: false },
+      ).select('+tokenHash');
 
       if (!activeSession) {
         // Reuse detection: if token matches an already-revoked session, revoke entire family
@@ -152,7 +157,7 @@ export function createAuthService({ config, mailer }) {
         if (revokedMatch) {
           await Session.updateMany(
             { familyId: revokedMatch.familyId, revokedAt: null },
-            { $set: { revokedAt: new Date() } },
+            { $set: { revokedAt: now } },
           );
           throw ApiError.unauthorized(
             'Refresh token reuse detected. Please log in again.',
@@ -176,9 +181,10 @@ export function createAuthService({ config, mailer }) {
         ipAddress: reqMeta.ipAddress || activeSession.ipAddress,
       });
 
-      activeSession.revokedAt = new Date();
-      activeSession.replacedByTokenHash = hashToken(newRefreshToken);
-      await activeSession.save();
+      await Session.updateOne(
+        { _id: activeSession._id },
+        { $set: { replacedByTokenHash: hashToken(newRefreshToken) } },
+      );
 
       return {
         user: toSafeUserDto(user),

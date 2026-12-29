@@ -328,4 +328,28 @@ describe('Arena Reserve Phase 4 — Authentication & Authorization', () => {
       .set('Origin', 'https://attacker.example');
     expect(csrfBlocked.status).toBe(403);
   });
+
+  it('allows only one winner when concurrent requests rotate the same refresh token', async () => {
+    const app = createApp(makeConfig(), { mailer: makeMailer() });
+
+    const reg = await request(app).post('/api/v1/auth/register').send({
+      name: 'Atomic Refresh',
+      email: 'atomic@example.com',
+      password: 'Password123',
+    });
+    const refreshTok = extractCookieValue(reg.headers['set-cookie'], 'ar_refresh_token');
+
+    const results = await Promise.all(
+      [1, 2, 3, 4].map(() =>
+        request(app)
+          .post('/api/v1/auth/refresh')
+          .set('Cookie', [`ar_refresh_token=${refreshTok}`]),
+      ),
+    );
+
+    const winners = results.filter((r) => r.status === 200);
+    const rejected = results.filter((r) => r.status === 401);
+    expect(winners).toHaveLength(1);
+    expect(rejected).toHaveLength(3);
+  });
 });
