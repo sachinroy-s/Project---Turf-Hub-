@@ -75,6 +75,11 @@ const userSchema = new mongoose.Schema(
     lastLoginAt: {
       type: Date,
     },
+    holdLockVersion: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
     deletedAt: {
       type: Date,
       default: null,

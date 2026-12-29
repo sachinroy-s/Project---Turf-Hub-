@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { Turf } from '../turfs/turf.model.js';
+import { User } from '../users/user.model.js';
 import { Booking } from './booking.model.js';
 import { SlotAllocation } from './slotAllocation.model.js';
 import { AuditLog } from '../admin/auditLog.model.js';
@@ -66,24 +67,31 @@ export function createBookingOrchestrator() {
       const ticks = generateAllocationTicks(startAt, endAt);
       const holdExpiresAt = new Date(now.getTime() + settings.bookingHoldMinutes * 60 * 1000);
 
-      // Lazily expire this user's stale holds before checking maxActiveHoldsPerUser (P0-7)
-      const activeUserHolds = await Booking.countDocuments({
-        userId: user._id,
-        status: 'pending_payment',
-        holdExpiresAt: { $gt: now },
-      });
-      if (activeUserHolds >= settings.maxActiveHoldsPerUser) {
-        throw ApiError.tooManyRequests(
-          `You already have ${settings.maxActiveHoldsPerUser} active payment holds. Complete or cancel them first.`,
-          'HOLD_LIMIT_EXCEEDED',
-        );
-      }
-
       const session = await mongoose.startSession();
       try {
         let createdBooking;
         await session.withTransaction(async () => {
-          // 1. Serialize per-(turfId, date) against bookings & availability blocks (P0-1)
+          // 1. Serialize per-user hold creation first (consistent lock order: User -> TurfDayLock)
+          await User.findOneAndUpdate(
+            { _id: user._id },
+            { $inc: { holdLockVersion: 1 } },
+            { session },
+          );
+
+          // 2. Enforce maxActiveHoldsPerUser atomically inside the transaction (P0-7)
+          const activeUserHolds = await Booking.countDocuments({
+            userId: user._id,
+            status: 'pending_payment',
+            holdExpiresAt: { $gt: now },
+          }).session(session);
+          if (activeUserHolds >= settings.maxActiveHoldsPerUser) {
+            throw ApiError.tooManyRequests(
+              `You already have ${settings.maxActiveHoldsPerUser} active payment holds. Complete or cancel them first.`,
+              'HOLD_LIMIT_EXCEEDED',
+            );
+          }
+
+          // 3. Serialize per-(turfId, date) against bookings & availability blocks (P0-1)
           await acquireTurfDayLock(turf._id, payload.date, session);
 
           // 2. Lazily expire any stale pending_payment holds overlapping requested ticks

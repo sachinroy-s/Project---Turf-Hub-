@@ -466,4 +466,43 @@ describe('Arena Reserve Phase 6 — Availability & Transactional Booking Engine'
     expect(quote.body.data.pricing.platformFeePaise).toBe(12500);
     expect(quote.body.data.pricing.ownerNetPaise).toBe(237500);
   });
+
+  it('enforces maxActiveHoldsPerUser under parallel requests for different slots', async () => {
+    const app = createApp(makeConfig());
+    const { user: ownerUser } = await loginAs(app, {
+      name: 'Owner HoldRace',
+      email: 'ohrace@book.in',
+      role: 'owner',
+    });
+    const { turf } = await seedTurf(ownerUser);
+    const { agent: player } = await loginAs(app, {
+      name: 'Player HoldRace',
+      email: 'phrace@book.in',
+      role: 'customer',
+    });
+
+    const slots = [
+      ['10:00', '11:00'],
+      ['11:00', '12:00'],
+      ['12:00', '13:00'],
+      ['13:00', '14:00'],
+      ['14:00', '15:00'],
+    ];
+
+    const results = await Promise.all(
+      slots.map(([startTime, endTime]) =>
+        player.post('/api/v1/bookings').send({
+          turfId: turf._id.toString(),
+          date: FUTURE_DATE,
+          startTime,
+          endTime,
+        }),
+      ),
+    );
+
+    const created = results.filter((r) => r.status === 201);
+    const limited = results.filter((r) => r.status === 429);
+    expect(created).toHaveLength(2);
+    expect(limited).toHaveLength(3);
+  });
 });
