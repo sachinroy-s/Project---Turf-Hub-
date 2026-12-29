@@ -5,6 +5,16 @@ import { slugify } from '../../utils/slugify.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { buildPaginationMeta } from '../../utils/ApiResponse.js';
 
+const PUBLIC_TURF_PROJECTION = '-ownerUserId -approvedBy -rejectionReason';
+
+function sanitizePublicTurf(turfDoc) {
+  const obj = typeof turfDoc.toObject === 'function' ? turfDoc.toObject() : { ...turfDoc };
+  delete obj.ownerUserId;
+  delete obj.approvedBy;
+  delete obj.rejectionReason;
+  return obj;
+}
+
 const SENSITIVE_MODERATION_FIELDS = ['name', 'location', 'categories', 'surfaceType'];
 const EARTH_RADIUS_KM = 6378.1;
 
@@ -109,6 +119,7 @@ export function createTurfService({ media }) {
       const sort = resolveSort(query.sort);
       const [turfs, total] = await Promise.all([
         Turf.find(filter)
+          .select(PUBLIC_TURF_PROJECTION)
           .populate('categories', 'name slug')
           .populate('ownerProfileId', 'businessName verificationStatus')
           .sort(sort)
@@ -125,6 +136,7 @@ export function createTurfService({ media }) {
 
     async getBySlug(slug) {
       const turf = await Turf.findOne({ slug, approvalStatus: 'approved', isActive: true })
+        .select(PUBLIC_TURF_PROJECTION)
         .populate('categories', 'name slug')
         .populate('ownerProfileId', 'businessName verificationStatus');
 
@@ -151,7 +163,7 @@ export function createTurfService({ media }) {
         throw ApiError.notFound('Turf not found', 'TURF_NOT_FOUND');
       }
 
-      return { turf };
+      return { turf: isAdmin || isOwner ? turf : sanitizePublicTurf(turf) };
     },
 
     async create({ ownerUserId, ownerProfileId, payload }) {

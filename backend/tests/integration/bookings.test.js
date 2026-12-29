@@ -33,6 +33,8 @@ function makeConfig() {
     AUTH_RATE_LIMIT_MAX: '500',
     RATE_LIMIT_MAX: '1000',
     BCRYPT_ROUNDS: '4',
+    JWT_ACCESS_SECRET: 'test-access-secret-value-at-least-32-chars',
+    JWT_REFRESH_SECRET: 'test-refresh-secret-value-at-least-32-chars',
   });
 }
 

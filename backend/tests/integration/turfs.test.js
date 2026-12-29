@@ -26,6 +26,8 @@ function makeConfig() {
     AUTH_RATE_LIMIT_MAX: '200',
     RATE_LIMIT_MAX: '500',
     BCRYPT_ROUNDS: '4',
+    JWT_ACCESS_SECRET: 'test-access-secret-value-at-least-32-chars',
+    JWT_REFRESH_SECRET: 'test-refresh-secret-value-at-least-32-chars',
   });
 }
 
@@ -250,9 +252,21 @@ describe('Arena Reserve Phase 5 — Owners, Categories & Turfs', () => {
     const crossDel = await owner2.delete(`/api/v1/turfs/${turfId}`);
     expect(crossDel.status).toBe(403);
 
-    // Public can fetch by slug
+    // Public can fetch by slug and MUST NOT see ownerUserId
     const bySlug = await request(app).get(`/api/v1/turfs/${slug}`);
     expect(bySlug.status).toBe(200);
+    expect(bySlug.body.data.turf.ownerUserId).toBeUndefined();
+    expect(bySlug.body.data.turf.approvedBy).toBeUndefined();
+
+    // Public list MUST NOT expose ownerUserId
+    const pubList = await request(app).get('/api/v1/turfs');
+    expect(pubList.status).toBe(200);
+    expect(pubList.body.data.turfs[0].ownerUserId).toBeUndefined();
+
+    // Public GET /id/:id MUST NOT expose ownerUserId
+    const pubById = await request(app).get(`/api/v1/turfs/id/${turfId}`);
+    expect(pubById.status).toBe(200);
+    expect(pubById.body.data.turf.ownerUserId).toBeUndefined();
 
     // Add & delete image
     const imgAdd = await owner1.post(`/api/v1/turfs/${turfId}/images`).send({

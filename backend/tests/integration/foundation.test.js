@@ -20,13 +20,26 @@ function makeTestConfig(overrides = {}) {
     CORS_ORIGINS: 'http://localhost:5173,https://arenareserve.in',
     ENABLE_SWAGGER: 'true',
     RATE_LIMIT_MAX: '50',
+    JWT_ACCESS_SECRET: 'test-access-secret-value-at-least-32-chars',
+    JWT_REFRESH_SECRET: 'test-refresh-secret-value-at-least-32-chars',
     ...overrides,
   });
 }
 
 describe('Arena Reserve Phase 3 — Backend Foundation & Express Infrastructure', () => {
-  it('validates environment config and rejects invalid or unsafe production settings', () => {
+  it('validates environment config and rejects missing JWT secrets or unsafe production settings', () => {
     expect(() => loadEnv({ NODE_ENV: 'development' })).toThrow(/MONGODB_URI/i);
+    expect(() =>
+      loadEnv({ NODE_ENV: 'development', MONGODB_URI: 'mongodb://127.0.0.1:27017/dev' }),
+    ).toThrow(/JWT_ACCESS_SECRET/i);
+    expect(() =>
+      loadEnv({
+        NODE_ENV: 'test',
+        MONGODB_URI: 'mongodb://127.0.0.1:27017/test',
+        JWT_ACCESS_SECRET: 'same-secret-value-at-least-32-chars-long',
+        JWT_REFRESH_SECRET: 'same-secret-value-at-least-32-chars-long',
+      }),
+    ).toThrow(/distinct/i);
     expect(() =>
       loadEnv({ NODE_ENV: 'development', MONGODB_URI: 'http://not-mongo' }),
     ).toThrow(/mongodb:\/\//i);
@@ -35,6 +48,8 @@ describe('Arena Reserve Phase 3 — Backend Foundation & Express Infrastructure'
         NODE_ENV: 'production',
         MONGODB_URI: 'mongodb://127.0.0.1:27017/prod',
         CORS_ORIGINS: '*',
+        JWT_ACCESS_SECRET: 'test-prod-access-secret-minimum-32-characters-long',
+        JWT_REFRESH_SECRET: 'test-prod-refresh-secret-minimum-32-characters-long',
       }),
     ).toThrow(/CORS_ORIGINS/i);
 

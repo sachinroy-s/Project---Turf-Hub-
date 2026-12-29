@@ -29,11 +29,11 @@ const envSchema = z
       .transform((v) => v === 'true'),
     SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1000).default(10000),
     JWT_ACCESS_SECRET: z
-      .string()
-      .default('dev-only-access-secret-change-in-production-min32'),
+      .string({ required_error: 'JWT_ACCESS_SECRET is required' })
+      .min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
     JWT_REFRESH_SECRET: z
-      .string()
-      .default('dev-only-refresh-secret-change-in-production-min32'),
+      .string({ required_error: 'JWT_REFRESH_SECRET is required' })
+      .min(32, 'JWT_REFRESH_SECRET must be at least 32 characters'),
     JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
     JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
     JWT_REFRESH_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
@@ -50,6 +50,14 @@ const envSchema = z
       .map((o) => o.trim())
       .filter(Boolean);
 
+    if (data.JWT_ACCESS_SECRET === data.JWT_REFRESH_SECRET) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['JWT_REFRESH_SECRET'],
+        message: 'JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct',
+      });
+    }
+
     if (data.NODE_ENV === 'production') {
       if (origins.length === 0 || origins.includes('*')) {
         ctx.addIssue({
@@ -58,33 +66,18 @@ const envSchema = z
           message: 'Production CORS_ORIGINS must list explicit trusted origins and never "*"',
         });
       }
-      if (
-        !data.JWT_ACCESS_SECRET ||
-        data.JWT_ACCESS_SECRET.length < 32 ||
-        data.JWT_ACCESS_SECRET.startsWith('dev-only-')
-      ) {
+      if (data.JWT_ACCESS_SECRET.startsWith('dev-only-')) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['JWT_ACCESS_SECRET'],
-          message: 'Production JWT_ACCESS_SECRET must be a strong secret of at least 32 characters',
+          message: 'Production JWT_ACCESS_SECRET must not use a dev-only placeholder',
         });
       }
-      if (
-        !data.JWT_REFRESH_SECRET ||
-        data.JWT_REFRESH_SECRET.length < 32 ||
-        data.JWT_REFRESH_SECRET.startsWith('dev-only-')
-      ) {
+      if (data.JWT_REFRESH_SECRET.startsWith('dev-only-')) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['JWT_REFRESH_SECRET'],
-          message: 'Production JWT_REFRESH_SECRET must be a strong secret of at least 32 characters',
-        });
-      }
-      if (data.JWT_ACCESS_SECRET === data.JWT_REFRESH_SECRET) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['JWT_REFRESH_SECRET'],
-          message: 'JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct',
+          message: 'Production JWT_REFRESH_SECRET must not use a dev-only placeholder',
         });
       }
     }
@@ -134,7 +127,10 @@ export function loadEnv(rawEnv = process.env) {
       secure: parsed.data.COOKIE_SECURE ?? isProduction,
       sameSite: parsed.data.COOKIE_SAME_SITE,
     }),
-    bcryptRounds: parsed.data.NODE_ENV === 'test' ? Math.min(parsed.data.BCRYPT_ROUNDS, 4) : parsed.data.BCRYPT_ROUNDS,
+    bcryptRounds:
+      parsed.data.NODE_ENV === 'test'
+        ? Math.min(parsed.data.BCRYPT_ROUNDS, 4)
+        : parsed.data.BCRYPT_ROUNDS,
     frontendUrl: parsed.data.FRONTEND_URL.replace(/\/+$/, ''),
   });
 }
