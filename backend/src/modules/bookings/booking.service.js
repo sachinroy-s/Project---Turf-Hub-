@@ -14,6 +14,8 @@ import {
   minutesToTime,
 } from '../../utils/timezone.js';
 
+export const MAX_BOOKING_DURATION_MINUTES = 240;
+
 export function generateBookingCode(dateStr) {
   const compact = dateStr.replace(/-/g, '');
   const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
@@ -130,11 +132,25 @@ export function validateSlotAgainstTurf(turf, { date, startTime, endTime }, sett
 
   const slotDuration = turf.operatingHours.slotDurationMinutes;
   const durationMins = endMins - startMins;
-  if (durationMins < slotDuration || durationMins % 30 !== 0) {
+  if ((startMins - openMins) % slotDuration !== 0) {
     throw ApiError.badRequest(
-      `Selected duration must be at least ${slotDuration} minutes and aligned to 30-minute increments`,
+      `Start time must align with the turf's ${slotDuration}-minute slot grid starting at ${daySchedule.openTime}`,
+      undefined,
+      'OFF_GRID_SLOT',
+    );
+  }
+  if (durationMins < slotDuration || durationMins % slotDuration !== 0) {
+    throw ApiError.badRequest(
+      `Selected duration must be a positive multiple of ${slotDuration} minutes`,
       undefined,
       'INVALID_SLOT_DURATION',
+    );
+  }
+  if (durationMins > MAX_BOOKING_DURATION_MINUTES) {
+    throw ApiError.badRequest(
+      `Maximum booking duration is ${MAX_BOOKING_DURATION_MINUTES} minutes`,
+      undefined,
+      'MAX_DURATION_EXCEEDED',
     );
   }
 

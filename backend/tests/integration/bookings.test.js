@@ -243,7 +243,11 @@ describe('Arena Reserve Phase 6 — Availability & Transactional Booking Engine'
     expect(winners).toHaveLength(1);
     expect(conflicts).toHaveLength(4);
 
-    // Overlapping range race: 15:00-16:00 vs 15:30-16:30
+    // Overlapping range race on a 30-min grid: 15:00-16:00 vs 15:30-16:30 (both legally on-grid)
+    await Turf.updateOne(
+      { _id: turf._id },
+      { $set: { 'operatingHours.slotDurationMinutes': 30 } },
+    );
     const overlapResults = await Promise.all([
       agents[0].post('/api/v1/bookings').send({
         turfId: turf._id.toString(),
@@ -504,5 +508,50 @@ describe('Arena Reserve Phase 6 — Availability & Transactional Booking Engine'
     const limited = results.filter((r) => r.status === 429);
     expect(created).toHaveLength(2);
     expect(limited).toHaveLength(3);
+  });
+
+  it('rejects off-grid start/duration times and bookings exceeding max duration', async () => {
+    const app = createApp(makeConfig());
+    const { user: ownerUser } = await loginAs(app, {
+      name: 'Owner Grid',
+      email: 'ogrid@book.in',
+      role: 'owner',
+    });
+    const { turf } = await seedTurf(ownerUser); // slotDurationMinutes = 60, openTime = 06:00
+    const { agent: player } = await loginAs(app, {
+      name: 'Player Grid',
+      email: 'pgrid@book.in',
+      role: 'customer',
+    });
+
+    // Off-grid start (06:30 on a 60-min turf opening at 06:00)
+    const offGridStart = await player.post('/api/v1/bookings').send({
+      turfId: turf._id.toString(),
+      date: FUTURE_DATE,
+      startTime: '15:30',
+      endTime: '16:30',
+    });
+    expect(offGridStart.status).toBe(400);
+    expect(offGridStart.body.code).toBe('OFF_GRID_SLOT');
+
+    // Non-multiple duration (90 min on a 60-min turf)
+    const badMultiple = await player.post('/api/v1/bookings').send({
+      turfId: turf._id.toString(),
+      date: FUTURE_DATE,
+      startTime: '15:00',
+      endTime: '16:30',
+    });
+    expect(badMultiple.status).toBe(400);
+    expect(badMultiple.body.code).toBe('INVALID_SLOT_DURATION');
+
+    // Exceeds max duration (5 hours > 4 hours)
+    const tooLong = await player.post('/api/v1/bookings').send({
+      turfId: turf._id.toString(),
+      date: FUTURE_DATE,
+      startTime: '10:00',
+      endTime: '15:00',
+    });
+    expect(tooLong.status).toBe(400);
+    expect(tooLong.body.code).toBe('MAX_DURATION_EXCEEDED');
   });
 });
