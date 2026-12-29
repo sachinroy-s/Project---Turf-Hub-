@@ -4,8 +4,50 @@ import { createLogger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './config/db.js';
 import { initAllModelIndexes } from './modules/index.js';
 import { createApp } from './app.js';
+import { runExpirePendingBookingsJob } from './jobs/expirePendingBookings.job.js';
+import { runCompletePastBookingsJob } from './jobs/completePastBookings.job.js';
 
-export function createGracefulShutdown({ server, logger, timeoutMs = 10000, onComplete }) {
+export function startBackgroundJobs({
+  logger,
+  expireIntervalMs = 60_000,
+  completeIntervalMs = 5 * 60_000,
+  expireJob = runExpirePendingBookingsJob,
+  completeJob = runCompletePastBookingsJob,
+} = {}) {
+  const runSafely = (name, fn) => async () => {
+    try {
+      const outcome = await fn();
+      if (outcome?.ran) {
+        logger.debug({ job: name, result: outcome.result }, 'Background job completed');
+      }
+    } catch (err) {
+      logger.error({ job: name, err: err?.message }, 'Background job failed');
+    }
+  };
+
+  const expireTimer = setInterval(runSafely('expirePendingBookings', expireJob), expireIntervalMs);
+  const completeTimer = setInterval(
+    runSafely('completePastBookings', completeJob),
+    completeIntervalMs,
+  );
+  expireTimer.unref?.();
+  completeTimer.unref?.();
+
+  logger.info(
+    { expireIntervalMs, completeIntervalMs },
+    'Background jobs scheduled',
+  );
+
+  return {
+    stop() {
+      clearInterval(expireTimer);
+      clearInterval(completeTimer);
+      logger.info('Background jobs stopped');
+    },
+  };
+}
+
+export function createGracefulShutdown({ server, logger, timeoutMs = 10000, stopJobs, onComplete }) {
   let shuttingDown = false;
 
   return async function shutdown(signal) {
@@ -21,6 +63,9 @@ export function createGracefulShutdown({ server, logger, timeoutMs = 10000, onCo
     forceTimer.unref?.();
 
     try {
+      if (typeof stopJobs === 'function') {
+        stopJobs();
+      }
       if (server) {
         await new Promise((resolve, reject) => {
           server.close((err) => (err ? reject(err) : resolve()));
@@ -53,10 +98,13 @@ async function bootstrap() {
     );
   });
 
+  const jobs = startBackgroundJobs({ logger });
+
   const shutdown = createGracefulShutdown({
     server,
     logger,
     timeoutMs: config.shutdownTimeoutMs,
+    stopJobs: () => jobs.stop(),
     onComplete: (code) => process.exit(code),
   });
 
@@ -64,7 +112,10 @@ async function bootstrap() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 
   process.on('unhandledRejection', (reason) => {
-    logger.fatal({ reason: reason instanceof Error ? reason.message : String(reason) }, 'Unhandled promise rejection');
+    logger.fatal(
+      { reason: reason instanceof Error ? reason.message : String(reason) },
+      'Unhandled promise rejection',
+    );
     shutdown('unhandledRejection');
   });
 
@@ -76,7 +127,8 @@ async function bootstrap() {
 
 // Run only when invoked directly as entrypoint (not when imported by tests)
 const isMainModule =
-  process.argv[1] && import.meta.url === new URL(`file://${process.argv[1].replace(/\\/g, '/')}`).href;
+  process.argv[1] &&
+  import.meta.url === new URL(`file://${process.argv[1].replace(/\\/g, '/')}`).href;
 
 if (isMainModule) {
   bootstrap().catch((err) => {

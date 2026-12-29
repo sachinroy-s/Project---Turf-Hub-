@@ -7,7 +7,7 @@ import { loadEnv } from '../../src/config/env.js';
 import { connectDatabase, disconnectDatabase } from '../../src/config/db.js';
 import { createLogger } from '../../src/config/logger.js';
 import { createApp } from '../../src/app.js';
-import { createGracefulShutdown } from '../../src/server.js';
+import { createGracefulShutdown, startBackgroundJobs } from '../../src/server.js';
 import { validate } from '../../src/middleware/validate.js';
 import { ApiError } from '../../src/utils/ApiError.js';
 import { sendSuccess } from '../../src/utils/ApiResponse.js';
@@ -245,6 +245,35 @@ describe('Arena Reserve Phase 3 — Backend Foundation & Express Infrastructure'
 
       await shutdown('SIGTERM');
       expect(exitCode).toBe(0);
+    });
+
+    it('schedules both background jobs via startBackgroundJobs and stops them on graceful shutdown', async () => {
+      const logger = createLogger('silent');
+      let expireCalls = 0;
+      let completeCalls = 0;
+
+      const jobs = startBackgroundJobs({
+        logger,
+        expireIntervalMs: 25,
+        completeIntervalMs: 25,
+        expireJob: async () => {
+          expireCalls += 1;
+          return { ran: true };
+        },
+        completeJob: async () => {
+          completeCalls += 1;
+          return { ran: true };
+        },
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      expect(expireCalls).toBeGreaterThanOrEqual(1);
+      expect(completeCalls).toBeGreaterThanOrEqual(1);
+
+      const callsAtStop = expireCalls;
+      jobs.stop();
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      expect(expireCalls).toBe(callsAtStop);
     });
   });
 });
