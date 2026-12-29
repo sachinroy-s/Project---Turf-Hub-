@@ -427,4 +427,43 @@ describe('Arena Reserve Phase 6 — Availability & Transactional Booking Engine'
     });
     expect(badTime.status).toBe(400);
   });
+
+  it('prices each slot individually when a multi-slot booking spans off-peak and peak hours', async () => {
+    const app = createApp(makeConfig());
+    const { user: ownerUser } = await loginAs(app, {
+      name: 'Owner Peak',
+      email: 'opeak@book.in',
+      role: 'owner',
+    });
+    const { turf } = await seedTurf(ownerUser);
+
+    await Turf.updateOne(
+      { _id: turf._id },
+      {
+        $set: {
+          'pricing.basePricePerSlotPaise': 100000,
+          'pricing.peakHourPricePerSlotPaise': 150000,
+          'pricing.peakHours': [{ startTime: '18:00', endTime: '21:00' }],
+        },
+      },
+    );
+
+    const { agent: player } = await loginAs(app, {
+      name: 'Player Peak',
+      email: 'ppeak@book.in',
+      role: 'customer',
+    });
+
+    // 17:00-18:00 off-peak (100000) + 18:00-19:00 peak (150000) = 250000
+    const quote = await player.post('/api/v1/bookings/quote').send({
+      turfId: turf._id.toString(),
+      date: FUTURE_DATE,
+      startTime: '17:00',
+      endTime: '19:00',
+    });
+    expect(quote.status).toBe(200);
+    expect(quote.body.data.pricing.baseAmountPaise).toBe(250000);
+    expect(quote.body.data.pricing.platformFeePaise).toBe(12500);
+    expect(quote.body.data.pricing.ownerNetPaise).toBe(237500);
+  });
 });

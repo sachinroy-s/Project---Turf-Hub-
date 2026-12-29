@@ -11,6 +11,7 @@ import {
   getDayOfWeek,
   getLocalTodayString,
   localDateTimeToUtc,
+  minutesToTime,
 } from '../../utils/timezone.js';
 
 export function generateBookingCode(dateStr) {
@@ -36,12 +37,18 @@ export async function getPlatformSettings() {
  * Pure server-side pricing calculator (all integer paise).
  */
 export function calculateBookingPrice(turf, date, startTime, endTime, settings) {
-  const durationMins = timeToMinutes(endTime) - timeToMinutes(startTime);
+  const startMins = timeToMinutes(startTime);
+  const endMins = timeToMinutes(endTime);
   const slotDuration = turf.operatingHours.slotDurationMinutes;
-  const units = durationMins / slotDuration;
 
-  const unitPrice = resolveSlotPricePaise(turf, date, startTime);
-  const baseAmountPaise = Math.round(unitPrice * units);
+  let baseAmountPaise = 0;
+  for (let m = startMins; m < endMins; m += slotDuration) {
+    const slotStart = minutesToTime(m);
+    const remaining = Math.min(slotDuration, endMins - m);
+    const unitPrice = resolveSlotPricePaise(turf, date, slotStart);
+    baseAmountPaise += Math.round((unitPrice * remaining) / slotDuration);
+  }
+
   const platformFeePaise = Math.round((baseAmountPaise * (settings.platformFeePercent || 0)) / 100);
   const taxAmountPaise = Math.round((baseAmountPaise * (settings.taxPercent || 0)) / 100);
   const discountAmountPaise = 0;
