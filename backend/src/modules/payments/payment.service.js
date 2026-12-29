@@ -1,6 +1,5 @@
 import mongoose from 'mongoose';
 import { Booking } from '../bookings/booking.model.js';
-import { SlotAllocation } from '../bookings/slotAllocation.model.js';
 import { Payment } from './payment.model.js';
 import { Refund } from './refund.model.js';
 import { WebhookEvent } from './webhookEvent.model.js';
@@ -93,7 +92,7 @@ export function createPaymentService({ razorpay }) {
 
           outcome = { alreadyCaptured: false, confirmed: true, booking, payment, refundQueued: false };
         } else {
-          // Point 5: Capture arrived after hold expired or booking was cancelled — NEVER double-book!
+          // Capture arrived after hold expired or booking was cancelled — NEVER double-book!
           booking.paymentStatus = 'refund_pending';
           await booking.save({ session });
 
@@ -129,46 +128,23 @@ export function createPaymentService({ razorpay }) {
     }
   }
 
-  async function markPaymentFailed({ orderId, paymentId, reason = 'Payment failed' }) {
-    const session = await mongoose.startSession();
-    try {
-      let outcome;
-      await session.withTransaction(async () => {
-        const payment = await Payment.findOne({ providerOrderId: orderId }).session(session);
-        if (!payment) {
-          outcome = { ignored: true, reason: 'order_not_found' };
-          return;
-        }
-
-        // Point 4: Never downgrade captured/authorized payment (out-of-order webhook)
-        if (!payment.canTransitionTo('failed')) {
-          outcome = { ignored: true, reason: 'invalid_transition', status: payment.status };
-          return;
-        }
-
-        payment.status = 'failed';
-        if (paymentId) payment.providerPaymentId = paymentId;
-        payment.failureReason = String(reason).slice(0, 500);
-        await payment.save({ session });
-
-        const booking = await Booking.findById(payment.bookingId).session(session);
-        if (booking && booking.status === 'pending_payment') {
-          booking.applyStatusTransition('payment_failed', { reason: payment.failureReason });
-          booking.paymentStatus = 'failed';
-          booking.holdExpiresAt = null;
-          await booking.save({ session });
-          await SlotAllocation.deleteMany({
-            holderType: 'booking',
-            holderId: booking._id,
-          }).session(session);
-        }
-
-        outcome = { ignored: false, payment };
-      });
-      return outcome;
-    } finally {
-      await session.endSession();
+  /**
+   * Fix 1: payment.failed must NOT cancel the booking or release the slot.
+   * Record the failure reason on Payment while keeping the order ('created')
+   * and booking hold ('pending_payment') open until holdExpiresAt.
+   */
+  async function recordPaymentAttemptFailure({ orderId, reason = 'Payment failed' }) {
+    const payment = await Payment.findOne({ providerOrderId: orderId });
+    if (!payment) {
+      return { ignored: true, reason: 'order_not_found' };
     }
+    if (payment.status === 'captured' || payment.status === 'authorized') {
+      return { ignored: true, reason: 'already_settled', status: payment.status };
+    }
+
+    payment.failureReason = String(reason).slice(0, 500);
+    await payment.save();
+    return { ignored: false, keptOpen: true, payment };
   }
 
   async function markRefundProcessed({ refundId, providerRefundId }) {
@@ -185,6 +161,7 @@ export function createPaymentService({ razorpay }) {
     refund.status = 'processed';
     if (providerRefundId) refund.providerRefundId = providerRefundId;
     refund.processedAt = new Date();
+    refund.lastError = '';
     await refund.save();
 
     const booking = await Booking.findById(refund.bookingId);
@@ -192,7 +169,39 @@ export function createPaymentService({ razorpay }) {
       const isFullRefund = refund.amountPaise >= booking.pricingSnapshot.totalAmountPaise;
       booking.paymentStatus = isFullRefund ? 'refunded' : 'partially_refunded';
       await booking.save();
+
+      await Settlement.updateOne(
+        { bookingId: booking._id },
+        {
+          $set: {
+            refundedPaise: refund.amountPaise,
+            netPayablePaise: Math.max(
+              0,
+              booking.pricingSnapshot.ownerNetPaise - refund.amountPaise,
+            ),
+            ...(isFullRefund ? { status: 'clawback' } : {}),
+          },
+        },
+      );
     }
+    return { ignored: false, refund };
+  }
+
+  async function markRefundFailed({ refundId, providerRefundId, reason = 'Refund failed at gateway' }) {
+    const refund = await Refund.findOne({
+      $or: [
+        ...(providerRefundId ? [{ providerRefundId }] : []),
+        ...(refundId ? [{ _id: refundId }] : []),
+      ],
+    });
+    if (!refund || refund.status === 'processed') {
+      return { ignored: true };
+    }
+
+    refund.status = 'failed';
+    refund.retryCount += 1;
+    refund.lastError = String(reason).slice(0, 500);
+    await refund.save();
     return { ignored: false, refund };
   }
 
@@ -213,7 +222,6 @@ export function createPaymentService({ razorpay }) {
         throw ApiError.conflict('Payment hold has expired. Please rebook.', 'HOLD_EXPIRED');
       }
 
-      // H-3: Return existing active order idempotently before calling Razorpay
       const existing = await Payment.findOne({
         bookingId: booking._id,
         status: { $in: ['created', 'authorized', 'captured'] },
@@ -229,7 +237,6 @@ export function createPaymentService({ razorpay }) {
         };
       }
 
-      // Server-side authoritative amount (Point 1)
       const amountPaise = booking.pricingSnapshot.totalAmountPaise;
       const currency = booking.pricingSnapshot.currency || 'INR';
 
@@ -263,7 +270,6 @@ export function createPaymentService({ razorpay }) {
           reused: false,
         };
       } catch (err) {
-        // Parallel race safety (Point 2 / H-3): partial unique index caught duplicate active order
         if (err?.code === 11000) {
           const winner = await Payment.findOne({
             bookingId: booking._id,
@@ -284,11 +290,30 @@ export function createPaymentService({ razorpay }) {
       }
     },
 
-    async verifyCheckoutPayment({ user, bookingId, razorpayOrderId, razorpayPaymentId, razorpaySignature }) {
+    /**
+     * Fix 4: Verify signature, confirm order belongs to booking, AND fetch payment
+     * from Razorpay to verify status === 'captured', order_id, and exact amountPaise.
+     */
+    async verifyCheckoutPayment({
+      user,
+      bookingId,
+      razorpayOrderId,
+      razorpayPaymentId,
+      razorpaySignature,
+    }) {
       const booking = await Booking.findById(bookingId);
       if (!booking) throw ApiError.notFound('Booking not found', 'BOOKING_NOT_FOUND');
       if (!booking.userId.equals(user._id)) {
         throw ApiError.forbidden('You do not own this booking', 'FORBIDDEN_BOOKING');
+      }
+
+      const paymentRecord = await Payment.findOne({ providerOrderId: razorpayOrderId });
+      if (!paymentRecord || !paymentRecord.bookingId.equals(booking._id)) {
+        throw ApiError.badRequest(
+          'Payment order does not belong to the specified booking',
+          undefined,
+          'ORDER_BOOKING_MISMATCH',
+        );
       }
 
       const valid = razorpay.verifyPaymentSignature({
@@ -300,6 +325,29 @@ export function createPaymentService({ razorpay }) {
         throw ApiError.badRequest('Invalid Razorpay payment signature', undefined, 'INVALID_SIGNATURE');
       }
 
+      const fetched = await razorpay.fetchPayment(razorpayPaymentId);
+      if (!fetched || fetched.status !== 'captured') {
+        throw ApiError.badRequest(
+          'Payment has not been captured by Razorpay',
+          undefined,
+          'PAYMENT_NOT_CAPTURED',
+        );
+      }
+      if (fetched.order_id !== razorpayOrderId) {
+        throw ApiError.badRequest(
+          'Fetched payment order does not match provided order ID',
+          undefined,
+          'PAYMENT_ORDER_MISMATCH',
+        );
+      }
+      if (fetched.amount !== booking.pricingSnapshot.totalAmountPaise) {
+        throw ApiError.badRequest(
+          'Fetched payment amount does not match booking total',
+          undefined,
+          'PAYMENT_AMOUNT_MISMATCH',
+        );
+      }
+
       return finalizeCapturedPayment({
         orderId: razorpayOrderId,
         paymentId: razorpayPaymentId,
@@ -307,6 +355,10 @@ export function createPaymentService({ razorpay }) {
       });
     },
 
+    /**
+     * Fix 2: A webhook event is duplicate ONLY if status === 'processed'.
+     * Failed or interrupted ('received') events are reprocessed on redelivery.
+     */
     async handleWebhook({ rawBody, signature, eventId, eventType, parsedBody }) {
       const valid = razorpay.verifyWebhookSignature(rawBody, signature);
       if (!valid) {
@@ -321,20 +373,36 @@ export function createPaymentService({ razorpay }) {
         throw ApiError.badRequest('Missing webhook event metadata', undefined, 'INVALID_WEBHOOK');
       }
 
-      let webhookRecord;
-      try {
-        webhookRecord = await WebhookEvent.create({
-          provider: 'razorpay',
-          eventId,
-          eventType,
-          status: 'received',
-          payload: parsedBody,
-        });
-      } catch (err) {
-        if (err?.code === 11000) {
+      let webhookRecord = await WebhookEvent.findOne({ provider: 'razorpay', eventId });
+      if (webhookRecord) {
+        if (webhookRecord.status === 'processed') {
           return { duplicate: true, eventId };
         }
-        throw err;
+        webhookRecord.eventType = eventType;
+        webhookRecord.payload = parsedBody;
+        webhookRecord.status = 'received';
+        webhookRecord.error = '';
+        await webhookRecord.save();
+      } else {
+        try {
+          webhookRecord = await WebhookEvent.create({
+            provider: 'razorpay',
+            eventId,
+            eventType,
+            status: 'received',
+            payload: parsedBody,
+          });
+        } catch (err) {
+          if (err?.code === 11000) {
+            const existing = await WebhookEvent.findOne({ provider: 'razorpay', eventId });
+            if (existing?.status === 'processed') {
+              return { duplicate: true, eventId };
+            }
+            webhookRecord = existing;
+          } else {
+            throw err;
+          }
+        }
       }
 
       try {
@@ -348,14 +416,18 @@ export function createPaymentService({ razorpay }) {
             paymentId: paymentEntity.id,
           });
         } else if (eventType === 'payment.failed' && paymentEntity?.order_id) {
-          result = await markPaymentFailed({
+          result = await recordPaymentAttemptFailure({
             orderId: paymentEntity.order_id,
-            paymentId: paymentEntity.id,
             reason: paymentEntity.error_description || 'Payment failed',
           });
         } else if (eventType === 'refund.processed' && refundEntity?.id) {
           result = await markRefundProcessed({
             providerRefundId: refundEntity.id,
+          });
+        } else if (eventType === 'refund.failed' && refundEntity?.id) {
+          result = await markRefundFailed({
+            providerRefundId: refundEntity.id,
+            reason: refundEntity.error_description || 'Refund failed at gateway',
           });
         }
 

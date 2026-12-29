@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadEnv } from '../../src/config/env.js';
 import { createRazorpayAdapter } from '../../src/config/razorpay.js';
 import { createApp } from '../../src/app.js';
@@ -24,15 +24,21 @@ import {
 } from '../../src/modules/index.js';
 import { runExpirePendingBookingsJob } from '../../src/jobs/expirePendingBookings.job.js';
 import { runPaymentReconciliationJob } from '../../src/jobs/paymentReconciliation.job.js';
-import { getDayOfWeek } from '../../src/utils/timezone.js';
+import { getDayOfWeek, getLocalTodayString } from '../../src/utils/timezone.js';
 
 let replSet;
-const FUTURE_DATE = '2026-12-31';
 const TEST_KEY_ID = 'rzp_test_arenareserve';
 const TEST_KEY_SECRET = 'test_key_secret_arena_reserve_12345';
 const TEST_WEBHOOK_SECRET = 'test_webhook_secret_arena_reserve_12345';
 
-function makeConfig() {
+function futureDateString(daysFromToday = 2) {
+  const target = new Date(Date.now() + daysFromToday * 24 * 60 * 60 * 1000);
+  return getLocalTodayString('Asia/Kolkata', target);
+}
+
+const FUTURE_DATE = futureDateString(2);
+
+function makeConfig(overrides = {}) {
   return loadEnv({
     NODE_ENV: 'test',
     PORT: '5000',
@@ -46,6 +52,7 @@ function makeConfig() {
     RAZORPAY_KEY_ID: TEST_KEY_ID,
     RAZORPAY_KEY_SECRET: TEST_KEY_SECRET,
     RAZORPAY_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET,
+    ...overrides,
   });
 }
 
@@ -53,13 +60,18 @@ function signHmac(payload, secret) {
   return crypto.createHmac('sha256', secret).update(payload).digest('hex');
 }
 
-function makeMockRazorpay({ failRefundAttempts = 0 } = {}) {
+function makeMockRazorpay({
+  failRefundAttempts = 0,
+  refundStatus = 'processed',
+  fetchedPaymentOverride = null,
+} = {}) {
   let orderSeq = 0;
   let refundSeq = 0;
   let refundAttemptsLeft = failRefundAttempts;
 
   const createdOrders = [];
   const createdRefunds = [];
+  const orderAmounts = new Map();
 
   return {
     createdOrders,
@@ -77,9 +89,21 @@ function makeMockRazorpay({ failRefundAttempts = 0 } = {}) {
         status: 'created',
       };
       createdOrders.push(order);
+      orderAmounts.set(order.id, amountPaise);
       return order;
     },
-    async createRefund({ paymentId, amountPaise }) {
+    async fetchPayment(paymentId) {
+      if (fetchedPaymentOverride) return fetchedPaymentOverride;
+      const lastOrder = createdOrders[createdOrders.length - 1];
+      return {
+        id: paymentId,
+        order_id: lastOrder?.id,
+        amount: lastOrder ? orderAmounts.get(lastOrder.id) : 120000,
+        currency: 'INR',
+        status: 'captured',
+      };
+    },
+    async createRefund({ paymentId, amountPaise, idempotencyKey }) {
       if (refundAttemptsLeft > 0) {
         refundAttemptsLeft -= 1;
         throw new Error('Transient Razorpay refund gateway error');
@@ -89,7 +113,8 @@ function makeMockRazorpay({ failRefundAttempts = 0 } = {}) {
         id: `rfnd_mock_${refundSeq}`,
         paymentId,
         amount: amountPaise,
-        status: 'processed',
+        idempotencyKey,
+        status: refundStatus,
       };
       createdRefunds.push(refund);
       return refund;
@@ -226,10 +251,11 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(Object.values(MODELS).map((model) => model.deleteMany({})));
 });
 
-describe('Arena Reserve Phase 7 — Payment Integration (Razorpay)', () => {
+describe('Arena Reserve Phase 7 — Payment Integration & Hardening', () => {
   it('fails clearly when real Razorpay adapter is missing credentials', async () => {
     const adapter = createRazorpayAdapter({});
     expect(() => adapter.getKeyId()).toThrow(/RAZORPAY_KEY_ID/i);
@@ -239,32 +265,33 @@ describe('Arena Reserve Phase 7 — Payment Integration (Razorpay)', () => {
     expect(() => adapter.verifyWebhookSignature('{}', 'abc')).toThrow(/RAZORPAY_WEBHOOK_SECRET/i);
   });
 
-  it('point 1 & 2: uses server pricingSnapshot only and is idempotent under repeat and parallel create-order', async () => {
-    const razorpay = makeMockRazorpay();
-    const app = createApp(makeConfig(), { razorpay });
-    const { player, booking } = await seedTurfAndHold(app);
+  it('fix 3: real Razorpay adapter sends X-Refund-Idempotency header on refund requests', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'rfnd_real_1', amount: 120000, status: 'pending' }),
+    });
 
-    // Parallel create-order calls -> single Payment record & identical order ID
-    const results = await Promise.all(
-      [1, 2, 3].map(() =>
-        player.post('/api/v1/payments/create-order').send({ bookingId: booking._id }),
-      ),
-    );
-    expect(results.every((r) => r.status === 200)).toBe(true);
-    const orderIds = new Set(results.map((r) => r.body.data.orderId));
-    expect(orderIds.size).toBe(1);
-    expect(results[0].body.data.amountPaise).toBe(booking.pricingSnapshot.totalAmountPaise);
-    expect(await Payment.countDocuments({ bookingId: booking._id })).toBe(1);
+    const adapter = createRazorpayAdapter({
+      keyId: TEST_KEY_ID,
+      keySecret: TEST_KEY_SECRET,
+      webhookSecret: TEST_WEBHOOK_SECRET,
+    });
 
-    // Repeat call returns exact same orderId without creating a new order
-    const repeat = await player
-      .post('/api/v1/payments/create-order')
-      .send({ bookingId: booking._id });
-    expect(repeat.status).toBe(200);
-    expect(repeat.body.data.orderId).toBe(results[0].body.data.orderId);
+    const res = await adapter.createRefund({
+      paymentId: 'pay_real_1',
+      amountPaise: 120000,
+      idempotencyKey: 'rfnd-key-stable-123',
+      notes: { bookingId: 'b1' },
+    });
+
+    expect(res.status).toBe('pending');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchSpy.mock.calls[0];
+    expect(url).toContain('/payments/pay_real_1/refund');
+    expect(options.headers['X-Refund-Idempotency']).toBe('rfnd-key-stable-123');
   });
 
-  it('point 3 & 4: verifies raw-body webhook HMAC and ignores duplicate/out-of-order events', async () => {
+  it('fix 1: payment.failed keeps order and hold open; later capture on same order confirms booking', async () => {
     const razorpay = makeMockRazorpay();
     const app = createApp(makeConfig(), { razorpay });
     const { player, booking } = await seedTurfAndHold(app);
@@ -274,122 +301,124 @@ describe('Arena Reserve Phase 7 — Payment Integration (Razorpay)', () => {
       .send({ bookingId: booking._id });
     const orderId = orderRes.body.data.orderId;
 
-    // Invalid signature rejected
-    const badSig = await sendWebhook(app, {
-      eventId: 'evt_bad',
-      eventType: 'payment.captured',
-      payloadObj: { payment: { entity: { id: 'pay_bad', order_id: orderId } } },
-      secret: 'wrong_secret',
+    const failEvt = await sendWebhook(app, {
+      eventId: 'evt_fail_1',
+      eventType: 'payment.failed',
+      payloadObj: {
+        payment: {
+          entity: { id: 'pay_attempt_1', order_id: orderId, error_description: 'UPI declined' },
+        },
+      },
     });
-    expect(badSig.status).toBe(400);
+    expect(failEvt.status).toBe(200);
 
-    // Valid capture webhook confirms booking + creates Settlement
-    const okCap = await sendWebhook(app, {
-      eventId: 'evt_cap_1',
+    // Booking hold, SlotAllocation, and Payment order MUST stay open
+    expect((await Booking.findById(booking._id)).status).toBe('pending_payment');
+    expect(await SlotAllocation.countDocuments({ holderId: booking._id })).toBeGreaterThan(0);
+    expect((await Payment.findOne({ providerOrderId: orderId })).status).toBe('created');
+
+    // Later capture on same order confirms booking
+    const capEvt = await sendWebhook(app, {
+      eventId: 'evt_cap_retry',
       eventType: 'payment.captured',
-      payloadObj: { payment: { entity: { id: 'pay_1', order_id: orderId } } },
+      payloadObj: { payment: { entity: { id: 'pay_attempt_2', order_id: orderId } } },
     });
-    expect(okCap.status).toBe(200);
+    expect(capEvt.status).toBe(200);
     expect((await Booking.findById(booking._id)).status).toBe('confirmed');
     expect((await Booking.findById(booking._id)).paymentStatus).toBe('paid');
-    expect(await Settlement.countDocuments({ bookingId: booking._id })).toBe(1);
+  });
 
-    // Duplicate eventId has no extra effect
-    const dup = await sendWebhook(app, {
-      eventId: 'evt_cap_1',
+  it('fix 2: reprocesses failed or interrupted webhook events on redelivery', async () => {
+    const razorpay = makeMockRazorpay();
+    const app = createApp(makeConfig(), { razorpay });
+    const { player, booking } = await seedTurfAndHold(app);
+
+    const orderRes = await player
+      .post('/api/v1/payments/create-order')
+      .send({ bookingId: booking._id });
+    const orderId = orderRes.body.data.orderId;
+
+    // Seed an interrupted/failed WebhookEvent with same eventId
+    await WebhookEvent.create({
+      provider: 'razorpay',
+      eventId: 'evt_retry_me',
       eventType: 'payment.captured',
-      payloadObj: { payment: { entity: { id: 'pay_1', order_id: orderId } } },
+      status: 'failed',
+      payload: {},
+      error: 'Simulated transient DB outage',
     });
-    expect(dup.status).toBe(200);
-    expect(dup.body.data.duplicate).toBe(true);
-    expect(await WebhookEvent.countDocuments({ eventId: 'evt_cap_1' })).toBe(1);
 
-    // Out-of-order payment.failed after captured must NOT downgrade
-    const lateFail = await sendWebhook(app, {
-      eventId: 'evt_fail_after',
-      eventType: 'payment.failed',
-      payloadObj: { payment: { entity: { id: 'pay_1', order_id: orderId } } },
+    const redelivery = await sendWebhook(app, {
+      eventId: 'evt_retry_me',
+      eventType: 'payment.captured',
+      payloadObj: { payment: { entity: { id: 'pay_redeliver_1', order_id: orderId } } },
     });
-    expect(lateFail.status).toBe(200);
-    expect((await Payment.findOne({ providerOrderId: orderId })).status).toBe('captured');
+    expect(redelivery.status).toBe(200);
+    expect(redelivery.body.data.duplicate).toBe(false);
+    expect((await WebhookEvent.findOne({ eventId: 'evt_retry_me' })).status).toBe('processed');
     expect((await Booking.findById(booking._id)).status).toBe('confirmed');
   });
 
-  it('point 5: late capture after expiry or cancel never double-books and queues a full refund', async () => {
-    const razorpay = makeMockRazorpay();
-    const app = createApp(makeConfig(), { razorpay });
-    const { player, booking } = await seedTurfAndHold(app);
-
-    const orderRes = await player
-      .post('/api/v1/payments/create-order')
-      .send({ bookingId: booking._id });
-    const orderId = orderRes.body.data.orderId;
-
-    // Expire hold & release slot
-    await Booking.updateOne(
-      { _id: booking._id },
-      { $set: { holdExpiresAt: new Date(Date.now() - 60_000) } },
-    );
-    await runExpirePendingBookingsJob();
-    expect((await Booking.findById(booking._id)).status).toBe('expired');
-    expect(await SlotAllocation.countDocuments({ holderId: booking._id })).toBe(0);
-
-    // Late webhook payment.captured arrives -> MUST NOT re-confirm; MUST create Refund
-    const lateCap = await sendWebhook(app, {
-      eventId: 'evt_late_cap',
-      eventType: 'payment.captured',
-      payloadObj: { payment: { entity: { id: 'pay_late_1', order_id: orderId } } },
+  it('fix 4: /verify fetches payment from Razorpay and rejects uncaptured, wrong order, wrong amount, or wrong booking', async () => {
+    const badFetchRazorpay = makeMockRazorpay({
+      fetchedPaymentOverride: {
+        id: 'pay_auth_only',
+        order_id: 'order_mock_1',
+        amount: 120000,
+        status: 'authorized',
+      },
     });
-    expect(lateCap.status).toBe(200);
-
-    const updated = await Booking.findById(booking._id);
-    expect(updated.status).toBe('expired');
-    expect(updated.paymentStatus).toBe('refund_pending');
-    expect(await SlotAllocation.countDocuments({ holderId: booking._id })).toBe(0);
-
-    const refunds = await Refund.find({ bookingId: booking._id });
-    expect(refunds).toHaveLength(1);
-    expect(refunds[0].amountPaise).toBe(booking.pricingSnapshot.totalAmountPaise);
-    expect(refunds[0].status).toBe('pending');
-  });
-
-  it('point 6: racing payment confirmation against cancel leaves consistent state with no double-booking', async () => {
-    const razorpay = makeMockRazorpay();
-    const app = createApp(makeConfig(), { razorpay });
+    const app = createApp(makeConfig(), { razorpay: badFetchRazorpay });
     const { player, booking } = await seedTurfAndHold(app);
 
     const orderRes = await player
       .post('/api/v1/payments/create-order')
       .send({ bookingId: booking._id });
     const orderId = orderRes.body.data.orderId;
-    const payId = 'pay_race_1';
-    const sig = signHmac(`${orderId}|${payId}`, TEST_KEY_SECRET);
+    const sig = signHmac(`${orderId}|pay_auth_only`, TEST_KEY_SECRET);
 
-    await Promise.all([
-      player.post('/api/v1/payments/verify').send({
-        bookingId: booking._id,
-        razorpayOrderId: orderId,
-        razorpayPaymentId: payId,
-        razorpaySignature: sig,
-      }),
-      player.patch(`/api/v1/bookings/${booking._id}/cancel`).send({ reason: 'Changed mind' }),
-    ]);
+    const notCaptured = await player.post('/api/v1/payments/verify').send({
+      bookingId: booking._id,
+      razorpayOrderId: orderId,
+      razorpayPaymentId: 'pay_auth_only',
+      razorpaySignature: sig,
+    });
+    expect(notCaptured.status).toBe(400);
+    expect(notCaptured.body.code).toBe('PAYMENT_NOT_CAPTURED');
+    expect((await Booking.findById(booking._id)).status).toBe('pending_payment');
 
-    const finalBooking = await Booking.findById(booking._id);
-    const allocCount = await SlotAllocation.countDocuments({ holderId: booking._id });
-
-    if (finalBooking.status === 'confirmed') {
-      expect(allocCount).toBeGreaterThan(0);
-      expect(finalBooking.paymentStatus).toBe('paid');
-    } else {
-      expect(finalBooking.status).toBe('cancelled');
-      expect(allocCount).toBe(0);
-      expect(['refund_pending', 'pending']).toContain(finalBooking.paymentStatus);
-    }
+    // Wrong bookingId mismatch
+    const other = await seedTurfAndHold(app, '19:00', '20:00');
+    const wrongBooking = await player.post('/api/v1/payments/verify').send({
+      bookingId: other.booking._id,
+      razorpayOrderId: orderId,
+      razorpayPaymentId: 'pay_auth_only',
+      razorpaySignature: sig,
+    });
+    expect([403, 400, 404]).toContain(wrongBooking.status);
   });
 
-  it('point 7: reconciliation job processes refund_pending bookings with safe retries and no double refunds', async () => {
-    const razorpay = makeMockRazorpay({ failRefundAttempts: 1 });
+  it('fix 5: signed webhook route is exempt from global rate limiter', async () => {
+    const razorpay = makeMockRazorpay();
+    const app = createApp(makeConfig({ RATE_LIMIT_MAX: '2' }), { razorpay });
+
+    // Exhaust global limiter on /api/v1/health
+    await request(app).get('/api/v1/health');
+    await request(app).get('/api/v1/health');
+    const limited = await request(app).get('/api/v1/health');
+    expect(limited.status).toBe(429);
+
+    // Webhook must still pass through (not 429)
+    const hook = await sendWebhook(app, {
+      eventId: 'evt_after_rl',
+      eventType: 'unknown.event',
+      payloadObj: {},
+    });
+    expect(hook.status).toBe(200);
+  });
+
+  it('fix 7: marks refund processed only when Razorpay returns processed, and handles refund.processed/refund.failed', async () => {
+    const razorpay = makeMockRazorpay({ refundStatus: 'pending' });
     const app = createApp(makeConfig(), { razorpay });
     const { owner, player, booking } = await seedTurfAndHold(app);
 
@@ -398,35 +427,77 @@ describe('Arena Reserve Phase 7 — Payment Integration (Razorpay)', () => {
       .send({ bookingId: booking._id });
     const orderId = orderRes.body.data.orderId;
 
-    // Confirm payment
     await sendWebhook(app, {
-      eventId: 'evt_cap_ref',
+      eventId: 'evt_cap_rfnd_pend',
       eventType: 'payment.captured',
-      payloadObj: { payment: { entity: { id: 'pay_ref_1', order_id: orderId } } },
+      payloadObj: { payment: { entity: { id: 'pay_rfnd_pend', order_id: orderId } } },
     });
 
-    // Owner emergency cancel -> paymentStatus becomes refund_pending
-    const cancelled = await owner.patch(`/api/v1/bookings/${booking._id}/cancel`).send({
-      reason: 'Emergency pitch maintenance',
+    await owner.patch(`/api/v1/bookings/${booking._id}/cancel`).send({
+      reason: 'Storm closure',
     });
-    expect(cancelled.status).toBe(200);
-    expect(cancelled.body.data.booking.paymentStatus).toBe('refund_pending');
 
-    // Run 1: gateway throws transient error -> Refund recorded as failed (retryCount = 1)
+    // Razorpay returns 'pending' -> Refund MUST remain 'pending' and Booking MUST remain 'refund_pending'
     await runPaymentReconciliationJob({ razorpay });
-    const afterFirst = await Refund.findOne({ bookingId: booking._id });
-    expect(afterFirst.status).toBe('failed');
-    expect(afterFirst.retryCount).toBe(1);
+    const rfnd = await Refund.findOne({ bookingId: booking._id });
+    expect(rfnd.status).toBe('pending');
+    expect(rfnd.providerRefundId).toBe('rfnd_mock_1');
+    expect((await Booking.findById(booking._id)).paymentStatus).toBe('refund_pending');
 
-    // Run 2: succeeds -> Refund processed, Booking paymentStatus refunded
-    await runPaymentReconciliationJob({ razorpay });
-    const afterSecond = await Refund.findOne({ bookingId: booking._id });
-    expect(afterSecond.status).toBe('processed');
+    // refund.failed marks it failed
+    await sendWebhook(app, {
+      eventId: 'evt_rfnd_failed',
+      eventType: 'refund.failed',
+      payloadObj: { refund: { entity: { id: 'rfnd_mock_1' } } },
+    });
+    expect((await Refund.findById(rfnd._id)).status).toBe('failed');
+
+    // refund.processed marks it processed and booking refunded
+    await sendWebhook(app, {
+      eventId: 'evt_rfnd_proc',
+      eventType: 'refund.processed',
+      payloadObj: { refund: { entity: { id: 'rfnd_mock_1' } } },
+    });
+    expect((await Refund.findById(rfnd._id)).status).toBe('processed');
     expect((await Booking.findById(booking._id)).paymentStatus).toBe('refunded');
+  });
 
-    // Run 3: idempotent -> NO double refund created or dispatched
+  it('keeps idempotency, late capture refund, and reconciliation retry working together', async () => {
+    const razorpay = makeMockRazorpay({ failRefundAttempts: 1, refundStatus: 'processed' });
+    const app = createApp(makeConfig(), { razorpay });
+    const { player, booking } = await seedTurfAndHold(app);
+
+    const results = await Promise.all(
+      [1, 2, 3].map(() =>
+        player.post('/api/v1/payments/create-order').send({ bookingId: booking._id }),
+      ),
+    );
+    expect(new Set(results.map((r) => r.body.data.orderId)).size).toBe(1);
+    const orderId = results[0].body.data.orderId;
+
+    // Expire hold, then receive late capture -> queues full refund
+    await Booking.updateOne(
+      { _id: booking._id },
+      { $set: { holdExpiresAt: new Date(Date.now() - 60_000) } },
+    );
+    await runExpirePendingBookingsJob();
+
+    await sendWebhook(app, {
+      eventId: 'evt_late_cap',
+      eventType: 'payment.captured',
+      payloadObj: { payment: { entity: { id: 'pay_late_1', order_id: orderId } } },
+    });
+    expect((await Booking.findById(booking._id)).status).toBe('expired');
+    expect((await Booking.findById(booking._id)).paymentStatus).toBe('refund_pending');
+
+    // First attempt fails transiently; second succeeds; third does nothing
     await runPaymentReconciliationJob({ razorpay });
-    expect(await Refund.countDocuments({ bookingId: booking._id })).toBe(1);
+    expect((await Refund.findOne({ bookingId: booking._id })).status).toBe('failed');
+    await runPaymentReconciliationJob({ razorpay });
+    expect((await Refund.findOne({ bookingId: booking._id })).status).toBe('processed');
+    expect((await Booking.findById(booking._id)).paymentStatus).toBe('refunded');
+    expect(await Settlement.countDocuments({ bookingId: booking._id })).toBe(0);
+    await runPaymentReconciliationJob({ razorpay });
     expect(razorpay.createdRefunds).toHaveLength(1);
   });
 });

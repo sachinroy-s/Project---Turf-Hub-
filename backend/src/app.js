@@ -49,18 +49,20 @@ export function createApp(
   app.use(createCorsMiddleware(config.corsOrigins));
   app.use(createCsrfMiddleware(config.corsOrigins));
   app.use(createRequestLogger(logger));
+
+  // CRITICAL (Point 3 & Fix 5): Raw-body Razorpay webhook MUST be mounted BEFORE
+  // both global rate limiter AND express.json() so HMAC verifies raw bytes cleanly.
+  app.post(
+    '/api/v1/payments/webhook',
+    express.raw({ type: 'application/json', limit: config.bodyLimit }),
+    createPaymentWebhookHandler({ razorpay: activeRazorpay }),
+  );
+
   app.use(
     createRateLimiter({
       windowMs: config.rateLimitWindowMs,
       max: config.rateLimitMax,
     }),
-  );
-
-  // CRITICAL (Point 3): Raw-body Razorpay webhook MUST be mounted BEFORE express.json()
-  app.post(
-    '/api/v1/payments/webhook',
-    express.raw({ type: 'application/json', limit: config.bodyLimit }),
-    createPaymentWebhookHandler({ razorpay: activeRazorpay }),
   );
 
   // Body & cookie parsing

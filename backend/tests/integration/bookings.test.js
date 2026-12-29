@@ -19,10 +19,13 @@ import {
 } from '../../src/modules/index.js';
 import { runExpirePendingBookingsJob } from '../../src/jobs/expirePendingBookings.job.js';
 import { runCompletePastBookingsJob } from '../../src/jobs/completePastBookings.job.js';
-import { getDayOfWeek } from '../../src/utils/timezone.js';
+import { getDayOfWeek, getLocalTodayString } from '../../src/utils/timezone.js';
 
 let replSet;
-const FUTURE_DATE = '2026-12-31';
+const FUTURE_DATE = getLocalTodayString(
+  'Asia/Kolkata',
+  new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+);
 
 function makeConfig() {
   return loadEnv({

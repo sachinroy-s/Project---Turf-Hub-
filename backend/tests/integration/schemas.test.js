@@ -108,18 +108,28 @@ async function createBaseFixtures() {
   return { customer, ownerUser, ownerProfile, category, turf };
 }
 
+import { getLocalTodayString } from '../../src/utils/timezone.js';
+
+const FUTURE_DATE = getLocalTodayString(
+  'Asia/Kolkata',
+  new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+);
+
 function makeBookingPayload({ customer, turf, ownerUser, ownerProfile }, overrides = {}) {
+  const startAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+  startAt.setUTCHours(12, 30, 0, 0);
+  const endAt = new Date(startAt.getTime() + 60 * 60 * 1000);
   return {
     bookingCode: `AR-TEST-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
     userId: customer._id,
     turfId: turf._id,
     ownerUserId: ownerUser._id,
     ownerProfileId: ownerProfile._id,
-    date: '2026-12-29',
+    date: FUTURE_DATE,
     startTime: '18:00',
     endTime: '19:00',
-    startAt: new Date('2026-12-29T12:30:00.000Z'),
-    endAt: new Date('2026-12-29T13:30:00.000Z'),
+    startAt,
+    endAt,
     pricingSnapshot: {
       baseAmountPaise: 120000,
       taxAmountPaise: 0,
@@ -285,20 +295,23 @@ describe('Arena Reserve Phase 2 — All 21 Mongoose Schemas & Indexes', () => {
   it('Availability and TurfDayLock enforce integrity & uniqueness', async () => {
     const { ownerUser, turf } = await createBaseFixtures();
 
-    await TurfDayLock.create({ turfId: turf._id, date: '2026-12-29', version: 1 });
+    await TurfDayLock.create({ turfId: turf._id, date: FUTURE_DATE, version: 1 });
     await expect(
-      TurfDayLock.create({ turfId: turf._id, date: '2026-12-29', version: 2 }),
+      TurfDayLock.create({ turfId: turf._id, date: FUTURE_DATE, version: 2 }),
     ).rejects.toMatchObject({ code: 11000 });
 
+    const blockStart = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    blockStart.setUTCHours(12, 45, 0, 0);
+    const blockEnd = new Date(blockStart.getTime() + 45 * 60 * 1000);
     await expect(
       Availability.create({
         turfId: turf._id,
         ownerUserId: ownerUser._id,
-        date: '2026-12-29',
+        date: FUTURE_DATE,
         startTime: '18:15',
         endTime: '19:00',
-        startAt: new Date('2026-12-29T12:45:00.000Z'),
-        endAt: new Date('2026-12-29T13:30:00.000Z'),
+        startAt: blockStart,
+        endAt: blockEnd,
         createdBy: ownerUser._id,
       }),
     ).rejects.toThrow();
@@ -308,16 +321,19 @@ describe('Arena Reserve Phase 2 — All 21 Mongoose Schemas & Indexes', () => {
     const { turf } = await createBaseFixtures();
     const holderId = new mongoose.Types.ObjectId();
 
+    const badTick = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    badTick.setUTCHours(12, 15, 0, 0);
     await expect(
       SlotAllocation.create({
         turfId: turf._id,
-        tickStartAt: new Date('2026-12-29T12:15:00.000Z'),
+        tickStartAt: badTick,
         holderType: 'booking',
         holderId,
       }),
     ).rejects.toThrow(/30-minute/i);
 
-    const tick = new Date('2026-12-29T12:30:00.000Z');
+    const tick = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    tick.setUTCHours(12, 30, 0, 0);
     await SlotAllocation.create({
       turfId: turf._id,
       tickStartAt: tick,

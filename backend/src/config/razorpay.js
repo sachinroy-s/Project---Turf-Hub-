@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import Razorpay from 'razorpay';
 import { ApiError } from '../utils/ApiError.js';
 
+const RAZORPAY_API_BASE = 'https://api.razorpay.com/v1';
+
 /**
  * Constant-time HMAC-SHA256 signature verification helper.
  */
@@ -21,14 +23,19 @@ export function verifyHmacSha256(payload, secret, signature) {
 export function createRazorpayAdapter(razorpayConfig = {}) {
   const { keyId, keySecret, webhookSecret } = razorpayConfig;
 
-  function requireApiClient() {
+  function requireApiCredentials() {
     if (!keyId || !keySecret) {
       throw ApiError.internal(
         'Razorpay is not configured: RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are required',
         'RAZORPAY_NOT_CONFIGURED',
       );
     }
-    return new Razorpay({ key_id: keyId, key_secret: keySecret });
+    return { keyId, keySecret };
+  }
+
+  function requireApiClient() {
+    const creds = requireApiCredentials();
+    return new Razorpay({ key_id: creds.keyId, key_secret: creds.keySecret });
   }
 
   function requireWebhookSecret() {
@@ -68,16 +75,43 @@ export function createRazorpayAdapter(razorpayConfig = {}) {
       };
     },
 
-    async createRefund({ paymentId, amountPaise, notes = {} }) {
+    async fetchPayment(paymentId) {
       const client = requireApiClient();
-      const refund = await client.payments.refund(paymentId, {
-        amount: amountPaise,
-        notes,
+      return client.payments.fetch(paymentId);
+    },
+
+    /**
+     * Calls Razorpay refund API directly via fetch because razorpay Node SDK's
+     * internal allowedHeaders strips X-Refund-Idempotency.
+     */
+    async createRefund({ paymentId, amountPaise, idempotencyKey, notes = {} }) {
+      const creds = requireApiCredentials();
+      const basicAuth = Buffer.from(`${creds.keyId}:${creds.keySecret}`, 'utf8').toString('base64');
+
+      const headers = {
+        Authorization: `Basic ${basicAuth}`,
+        'Content-Type': 'application/json',
+      };
+      if (idempotencyKey) {
+        headers['X-Refund-Idempotency'] = String(idempotencyKey);
+      }
+
+      const response = await fetch(`${RAZORPAY_API_BASE}/payments/${encodeURIComponent(paymentId)}/refund`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ amount: amountPaise, notes }),
       });
+
+      const body = await response.json();
+      if (!response.ok) {
+        const message = body?.error?.description || `Razorpay refund request failed (${response.status})`;
+        throw new Error(message);
+      }
+
       return {
-        id: refund.id,
-        amount: refund.amount,
-        status: refund.status,
+        id: body.id,
+        amount: body.amount,
+        status: body.status,
       };
     },
 
