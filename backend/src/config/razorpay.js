@@ -80,6 +80,11 @@ export function createRazorpayAdapter(razorpayConfig = {}) {
       return client.payments.fetch(paymentId);
     },
 
+    async fetchRefund(paymentId, refundId) {
+      const client = requireApiClient();
+      return client.payments.fetchRefund(paymentId, refundId);
+    },
+
     /**
      * Calls Razorpay refund API directly via fetch because razorpay Node SDK's
      * internal allowedHeaders strips X-Refund-Idempotency.

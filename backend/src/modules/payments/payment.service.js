@@ -150,7 +150,9 @@ export function createPaymentService({ razorpay }) {
   async function markRefundProcessed({ refundId, providerRefundId }) {
     const refund = await Refund.findOne({
       $or: [
-        ...(providerRefundId ? [{ providerRefundId }] : []),
+        ...(providerRefundId
+          ? [{ providerRefundId }, { failedProviderRefundIds: providerRefundId }]
+          : []),
         ...(refundId ? [{ _id: refundId }] : []),
       ],
     });
@@ -200,6 +202,13 @@ export function createPaymentService({ razorpay }) {
 
     refund.status = 'failed';
     refund.retryCount += 1;
+    // Confirmed failure at Razorpay: archive failed ID and rotate idempotency key
+    if (refund.providerRefundId && !refund.failedProviderRefundIds.includes(refund.providerRefundId)) {
+      refund.failedProviderRefundIds.push(refund.providerRefundId);
+    }
+    refund.idempotencyAttempt = (refund.idempotencyAttempt || 1) + 1;
+    refund.providerRefundId = undefined;
+    refund.idempotencyKey = undefined;
     refund.lastError = String(reason).slice(0, 500);
     await refund.save();
     return { ignored: false, refund };

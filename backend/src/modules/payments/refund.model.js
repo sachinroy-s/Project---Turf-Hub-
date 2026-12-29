@@ -41,6 +41,10 @@ const refundSchema = new mongoose.Schema(
       trim: true,
       default: undefined,
     },
+    failedProviderRefundIds: {
+      type: [String],
+      default: [],
+    },
     status: {
       type: String,
       enum: REFUND_STATUSES,
@@ -62,6 +66,17 @@ const refundSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+    idempotencyAttempt: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
+    idempotencyKey: {
+      type: String,
+      trim: true,
+      maxlength: 120,
+      default: undefined,
     },
     lastError: {
       type: String,

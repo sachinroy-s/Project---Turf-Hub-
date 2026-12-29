@@ -5,6 +5,7 @@ import {
   isAlignedEndTime,
   isAlignedStartTime,
   isSameDayWindowValid,
+  isValidTimeZone,
   timeToMinutes,
 } from '../../utils/timeValidators.js';
 
@@ -71,7 +72,13 @@ const locationSchema = z
     state: z.string().trim().min(2).max(80),
     postalCode: z.string().trim().min(3).max(20),
     country: z.string().trim().min(2).max(80).default('India'),
-    timezone: z.string().trim().min(2).max(60).default('Asia/Kolkata'),
+    timezone: z
+      .string()
+      .trim()
+      .min(2)
+      .max(60)
+      .default('Asia/Kolkata')
+      .refine(isValidTimeZone, 'Invalid IANA timezone'),
     geo: z
       .object({
         type: z.literal('Point').default('Point'),

@@ -500,4 +500,112 @@ describe('Arena Reserve Phase 7 — Payment Integration & Hardening', () => {
     await runPaymentReconciliationJob({ razorpay });
     expect(razorpay.createdRefunds).toHaveLength(1);
   });
+
+  it('polls pending refunds with providerRefundId, rotates key ONLY on confirmed failure, and logs manual action after 5 failures', async () => {
+    const sentKeys = [];
+    const loggedErrors = [];
+    const logger = {
+      error: (obj, msg) => loggedErrors.push({ obj, msg }),
+      warn: () => {},
+      info: () => {},
+      debug: () => {},
+    };
+
+    let fetchRefundState = 'processed';
+    let shouldLoseReply = false;
+    let orderSeq = 0;
+    let refundSeq = 0;
+
+    const razorpay = {
+      getKeyId: () => TEST_KEY_ID,
+      async createOrder({ amountPaise, currency = 'INR' }) {
+        orderSeq += 1;
+        return { id: `order_stuck_${orderSeq}`, amount: amountPaise, currency, status: 'created' };
+      },
+      async fetchPayment(paymentId) {
+        return { id: paymentId, order_id: `order_stuck_${orderSeq}`, amount: 120000, status: 'captured' };
+      },
+      async createRefund({ amountPaise, idempotencyKey }) {
+        sentKeys.push(idempotencyKey);
+        if (shouldLoseReply) {
+          throw new Error('ECONNRESET lost reply');
+        }
+        refundSeq += 1;
+        return { id: `rfnd_stuck_${refundSeq}`, amount: amountPaise, status: 'pending' };
+      },
+      async fetchRefund(_paymentId, refundId) {
+        return { id: refundId, amount: 120000, status: fetchRefundState };
+      },
+      verifyPaymentSignature: ({ orderId, paymentId, signature }) =>
+        signature === signHmac(`${orderId}|${paymentId}`, TEST_KEY_SECRET),
+      verifyWebhookSignature: (rawBody, signature) =>
+        signature === signHmac(rawBody, TEST_WEBHOOK_SECRET),
+    };
+
+    const app = createApp(makeConfig(), { razorpay });
+    const { owner, player, booking } = await seedTurfAndHold(app);
+
+    const orderRes = await player
+      .post('/api/v1/payments/create-order')
+      .send({ bookingId: booking._id });
+    const orderId = orderRes.body.data.orderId;
+
+    await sendWebhook(app, {
+      eventId: 'evt_cap_stuck',
+      eventType: 'payment.captured',
+      payloadObj: { payment: { entity: { id: 'pay_stuck_1', order_id: orderId } } },
+    });
+    await owner.patch(`/api/v1/bookings/${booking._id}/cancel`).send({ reason: 'Rain' });
+
+    // 1. Poll pending refund -> Razorpay returns 'pending' then 'failed' (confirmed failure)
+    await runPaymentReconciliationJob({ razorpay, logger });
+    const r1 = await Refund.findOne({ bookingId: booking._id });
+    expect(r1.status).toBe('pending');
+    expect(r1.providerRefundId).toBe('rfnd_stuck_1');
+    const firstKey = sentKeys[0];
+    expect(firstKey).toBeTruthy();
+
+    fetchRefundState = 'failed';
+    await runPaymentReconciliationJob({ razorpay, logger });
+    const afterConfirmedFail = await Refund.findById(r1._id);
+    expect(afterConfirmedFail.status).toBe('failed');
+    expect(afterConfirmedFail.retryCount).toBe(1);
+
+    // 2. Retry after confirmed failure MUST use a NEW idempotency key;
+    //    if reply is lost, the NEXT retry MUST keep the same key!
+    shouldLoseReply = true;
+    await runPaymentReconciliationJob({ razorpay, logger }); // attempt 2 lost reply
+    const keyAfterConfirmedFail = sentKeys[1];
+    expect(keyAfterConfirmedFail).not.toBe(firstKey);
+
+    await runPaymentReconciliationJob({ razorpay, logger }); // attempt 3 after lost reply -> SAME key
+    expect(sentKeys[2]).toBe(keyAfterConfirmedFail);
+
+    // 3. Exhaust remaining retries -> logs error requiring manual action
+    await runPaymentReconciliationJob({ razorpay, logger });
+    await runPaymentReconciliationJob({ razorpay, logger });
+    await runPaymentReconciliationJob({ razorpay, logger });
+    expect(loggedErrors.some((e) => /MANUAL_ACTION_REQUIRED/i.test(e.msg))).toBe(true);
+    const exhausted = await Refund.findById(r1._id);
+    expect(exhausted.retryCount).toBeGreaterThanOrEqual(5);
+
+    // 4. Verify polling a pending refund with status 'processed' updates Refund, Booking & Settlement
+    const { owner: o2, player: p2, booking: b2 } = await seedTurfAndHold(app, '20:00', '21:00');
+    const ord2 = await p2.post('/api/v1/payments/create-order').send({ bookingId: b2._id });
+    await sendWebhook(app, {
+      eventId: 'evt_cap_stuck_2',
+      eventType: 'payment.captured',
+      payloadObj: { payment: { entity: { id: 'pay_stuck_2', order_id: ord2.body.data.orderId } } },
+    });
+    await o2.patch(`/api/v1/bookings/${b2._id}/cancel`).send({ reason: 'Lighting issue' });
+
+    shouldLoseReply = false;
+    fetchRefundState = 'processed';
+    await runPaymentReconciliationJob({ razorpay, logger }); // creates pending refund with providerRefundId
+    await runPaymentReconciliationJob({ razorpay, logger }); // polls -> processed!
+
+    expect((await Refund.findOne({ bookingId: b2._id })).status).toBe('processed');
+    expect((await Booking.findById(b2._id)).paymentStatus).toBe('refunded');
+    expect((await Settlement.findOne({ bookingId: b2._id })).status).toBe('clawback');
+  });
 });

@@ -9,6 +9,7 @@ import {
   isAlignedEndTime,
   isAlignedStartTime,
   isSameDayWindowValid,
+  isValidTimeZone,
   timeToMinutes,
 } from '../../utils/timeValidators.js';
 
@@ -128,7 +129,15 @@ const turfSchema = new mongoose.Schema(
       state: { type: String, required: true, trim: true, maxlength: 80 },
       postalCode: { type: String, required: true, trim: true, maxlength: 20 },
       country: { type: String, trim: true, default: 'India' },
-      timezone: { type: String, trim: true, default: 'Asia/Kolkata' },
+      timezone: {
+        type: String,
+        trim: true,
+        default: 'Asia/Kolkata',
+        validate: {
+          validator: isValidTimeZone,
+          message: 'Invalid IANA timezone',
+        },
+      },
       geo: {
         type: {
           type: String,

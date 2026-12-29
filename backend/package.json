@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "seed": "node src/scripts/seed.js",
+    "seed:dev": "node -e \"process.env.SEED_DEV_DATA='true'; import('./src/scripts/seed.js')\"",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint src tests",

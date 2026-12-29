@@ -38,3 +38,13 @@ export function isSameDayWindowValid(openTime, closeTime) {
   if (!isAlignedStartTime(openTime) || !isAlignedEndTime(closeTime)) return false;
   return timeToMinutes(openTime) < timeToMinutes(closeTime);
 }
+
+export function isValidTimeZone(tz) {
+  if (typeof tz !== 'string' || !tz.trim()) return false;
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz.trim() });
+    return true;
+  } catch {
+    return false;
+  }
+}

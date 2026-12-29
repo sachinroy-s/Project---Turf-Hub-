@@ -190,6 +190,21 @@ describe('Arena Reserve Phase 5 — Owners, Categories & Turfs', () => {
     );
     expect(overnight.status).toBe(400);
 
+    // Invalid IANA timezone rejected
+    const badTz = await ownerAgent.post('/api/v1/turfs').send(
+      buildTurfPayload(cat._id, {
+        location: {
+          address: '100 Feet Road, Indiranagar',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+          postalCode: '560038',
+          timezone: 'Not/A_Real_Timezone',
+          geo: { type: 'Point', coordinates: [77.6412, 12.9716] },
+        },
+      }),
+    );
+    expect(badTz.status).toBe(400);
+
     // Valid creation -> starts pending, hidden from public discovery
     const created = await ownerAgent.post('/api/v1/turfs').send(buildTurfPayload(cat._id));
     expect(created.status).toBe(201);
