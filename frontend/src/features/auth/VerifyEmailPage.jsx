@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import { authApi } from '../../api/authApi.js';
@@ -7,10 +7,22 @@ import { useAuth } from './useAuth.js';
 import { Button } from '../../components/ui/Button.jsx';
 import { Alert } from '../../components/ui/Alert.jsx';
 
+// Deduplicates verification calls per token even across React StrictMode remounts
+const verifyPromiseByToken = new Map();
+
+function verifyEmailOnce(token) {
+  if (!verifyPromiseByToken.has(token)) {
+    verifyPromiseByToken.set(token, authApi.verifyEmail(token));
+  }
+  return verifyPromiseByToken.get(token);
+}
+
 export function VerifyEmailPage() {
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token') || '';
   const { isAuthenticated, refetchUser } = useAuth();
+  const authRef = useRef({ isAuthenticated, refetchUser });
+  authRef.current = { isAuthenticated, refetchUser };
 
   const [status, setStatus] = useState(token ? 'loading' : 'missing');
   const [message, setMessage] = useState('');
@@ -20,14 +32,13 @@ export function VerifyEmailPage() {
     if (!token) return;
     let active = true;
 
-    authApi
-      .verifyEmail(token)
+    verifyEmailOnce(token)
       .then(async () => {
         if (!active) return;
         setStatus('success');
         setMessage('Your email address has been verified. You can now book turf slots.');
-        if (isAuthenticated) {
-          await refetchUser();
+        if (authRef.current.isAuthenticated) {
+          await authRef.current.refetchUser();
         }
       })
       .catch((err) => {
@@ -39,7 +50,7 @@ export function VerifyEmailPage() {
     return () => {
       active = false;
     };
-  }, [token, isAuthenticated, refetchUser]);
+  }, [token]);
 
   async function handleResend() {
     setResendState('loading');

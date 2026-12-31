@@ -5,6 +5,8 @@ const VARIANTS = {
     'bg-brand-600 text-white hover:bg-brand-700 focus-visible:ring-brand-500 shadow-sm disabled:bg-brand-300',
   secondary:
     'bg-white text-slate-800 border border-slate-300 hover:bg-slate-50 focus-visible:ring-slate-400 disabled:bg-slate-100',
+  secondaryDark:
+    'bg-pitch-800 text-white border border-slate-600 hover:bg-pitch-700 focus-visible:ring-brand-400 disabled:opacity-50',
   danger:
     'bg-rose-600 text-white hover:bg-rose-700 focus-visible:ring-rose-500 disabled:bg-rose-300',
   ghost:

@@ -32,21 +32,13 @@ export function HomePage() {
               </Link>
               {isAuthenticated ? (
                 <Link to="/my-bookings">
-                  <Button
-                    variant="secondary"
-                    size="lg"
-                    className="w-full border-slate-600 bg-pitch-800 text-white hover:bg-pitch-700 sm:w-auto"
-                  >
+                  <Button variant="secondaryDark" size="lg" className="w-full sm:w-auto">
                     Welcome, {user?.name?.split(' ')[0]}
                   </Button>
                 </Link>
               ) : (
                 <Link to="/auth/register">
-                  <Button
-                    variant="secondary"
-                    size="lg"
-                    className="w-full border-slate-600 bg-pitch-800 text-white hover:bg-pitch-700 sm:w-auto"
-                  >
+                  <Button variant="secondaryDark" size="lg" className="w-full sm:w-auto">
                     Create Player Account
                   </Button>
                 </Link>

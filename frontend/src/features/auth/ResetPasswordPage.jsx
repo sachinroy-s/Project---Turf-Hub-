@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -14,6 +14,7 @@ export function ResetPasswordPage() {
   const token = searchParams.get('token') || '';
   const [done, setDone] = useState(false);
   const [serverError, setServerError] = useState('');
+  const submittingRef = useRef(false);
 
   const {
     register,
@@ -25,12 +26,17 @@ export function ResetPasswordPage() {
   });
 
   async function onSubmit(values) {
+    // Synchronous guard prevents rapid double-clicks from submitting the token twice
+    if (submittingRef.current || done) return;
+    submittingRef.current = true;
     setServerError('');
     try {
       await authApi.resetPassword({ token, password: values.password });
       setDone(true);
     } catch (err) {
       setServerError(getApiErrorMessage(err, 'Invalid or expired reset token.'));
+    } finally {
+      submittingRef.current = false;
     }
   }
 
